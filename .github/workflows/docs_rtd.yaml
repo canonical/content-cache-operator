@@ -1,11 +1,49 @@
+# Copyright 2025 Canonical Ltd.
+# See LICENSE file for licensing details.
+#
+# Temporary copy of canonical/operator-workflows' docs_rtd.yaml without the
+# check-removed-urls job. That job builds the base branch, and main still pins
+# the removed rst2html package. Restore the reusable workflow in the stacked
+# test PR once the main-branch fix has landed.
+
 name: RTD workflows
 
 on:
   pull_request:
 
 jobs:
-  rtd-docs-checks:
-    uses: canonical/operator-workflows/.github/workflows/docs_rtd.yaml@main
-    secrets: inherit
+  check-makefile:
+    name: Check for Makefile
+    runs-on: ubuntu-latest
+    outputs:
+      makefile-exists: ${{ steps.check.outputs.exists }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check if Makefile exists
+        id: check
+        run: |
+          if [ -f "docs/Makefile" ]; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+          fi
+  automatic-doc-checks:
+    name: Automatic doc checks
+    needs: check-makefile
+    if: ${{ needs.check-makefile.outputs.makefile-exists == 'true' }}
+    uses: canonical/documentation-workflows/.github/workflows/documentation-checks.yaml@e2998cc659396f43165fefde2d01c39b1a88d64c # main
     with:
-      python-version: '3.12'
+      working-directory: "docs"
+      fetch-depth: 0
+      python-version: "3.12"
+  markdown-style-checks:
+    name: Markdown style checks
+    needs: check-makefile
+    if: ${{ needs.check-makefile.outputs.makefile-exists == 'true' }}
+    uses: canonical/sphinx-stack/.github/workflows/markdown-style-checks.yml@47c1ca7883423bb951b6c862158cb849c3aa9d30 # main
+  sphinx-python-dependency-build-checks:
+    name: Sphinx and Python dependency build checks
+    needs: check-makefile
+    if: ${{ needs.check-makefile.outputs.makefile-exists == 'true' }}
+    uses: canonical/sphinx-stack/.github/workflows/sphinx-python-dependency-build-checks.yml@47c1ca7883423bb951b6c862158cb849c3aa9d30 # main
