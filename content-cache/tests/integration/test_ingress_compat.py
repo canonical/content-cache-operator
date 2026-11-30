@@ -131,11 +131,11 @@ async def test_ingress_configurator_integrates_with_content_cache(
             "cache-inactive": CACHE_INACTIVE,
             "cache-max-size": CACHE_MAX_SIZE,
             "cache-proxy-cache-valid": CACHE_PROXY_CACHE_VALID,
-            "health-check-interval": HEALTHCHECK_INTERVAL_SECONDS,
-            "health-check-rise": 2,
-            "health-check-fall": 3,
+            "health-check-interval": str(HEALTHCHECK_INTERVAL_SECONDS),
+            "health-check-rise": "2",
+            "health-check-fall": "3",
             "health-check-path": HEALTHCHECK_PATH,
-            "cache-healthcheck-ssl-verify": HEALTHCHECK_SSL_VERIFY,
+            "cache-healthcheck-ssl-verify": str(HEALTHCHECK_SSL_VERIFY).lower(),
         }
     )
     await model.wait_for_idle(
