@@ -14,8 +14,8 @@ classifiers = [
 ]
 dependencies = [
     "content-cache-config",
-    "ops==3.9.0",
-    "pydantic==2.14.1",
+    "ops==3.10.0",
+    "pydantic==2.14.4",
 ]
 
 [tool.uv]
