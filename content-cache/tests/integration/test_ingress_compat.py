@@ -48,7 +48,6 @@ INGRESS_REVISIONS = {"x86_64": 162, "aarch64": 163}
 BACKEND_ADDRESS = "10.0.0.1"
 BACKEND_PORT = 80
 
-CACHE_FAIL_TIMEOUT = "1m"
 CACHE_PROXY_CACHE_VALID = "200 1h"
 HEALTHCHECK_INTERVAL_SECONDS = 30
 HEALTHCHECK_PATH = "/healthz"
@@ -75,7 +74,6 @@ async def ingress_app_fixture(model: Model) -> Application:
         config={
             "backend-addresses": BACKEND_ADDRESS,
             "backend-ports": str(BACKEND_PORT),
-            "cache-fail-timeout": CACHE_FAIL_TIMEOUT,
             "cache-inactive": CACHE_INACTIVE,
             "cache-max-size": CACHE_MAX_SIZE,
             "cache-proxy-cache-valid": CACHE_PROXY_CACHE_VALID,
@@ -137,7 +135,8 @@ async def test_ingress_configurator_integrates_with_content_cache(
         cache_app.units[0], "cache-config", INGRESS_APP_NAME
     )
     assert json.loads(ingress_data["backends"]) == [f"http://{BACKEND_ADDRESS}:{BACKEND_PORT}"]
-    assert ingress_data["fail_timeout"] == CACHE_FAIL_TIMEOUT
+    # cache-fail-timeout is left unset to also cover the default path.
+    assert ingress_data["fail_timeout"] == "30s"
     assert json.loads(ingress_data["healthcheck_interval"]) == HEALTHCHECK_INTERVAL_SECONDS * 1000
     assert ingress_data["healthcheck_path"] == HEALTHCHECK_PATH
     assert json.loads(ingress_data["healthcheck_ssl_verify"]) is HEALTHCHECK_SSL_VERIFY
