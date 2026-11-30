@@ -48,6 +48,7 @@ INGRESS_REVISIONS = {"x86_64": 162, "aarch64": 163}
 BACKEND_ADDRESS = "10.0.0.1"
 BACKEND_PORT = 80
 
+CACHE_FAIL_TIMEOUT = "1m"
 CACHE_PROXY_CACHE_VALID = "200 1h"
 HEALTHCHECK_INTERVAL_SECONDS = 30
 HEALTHCHECK_PATH = "/healthz"
@@ -74,14 +75,6 @@ async def ingress_app_fixture(model: Model) -> Application:
         config={
             "backend-addresses": BACKEND_ADDRESS,
             "backend-ports": str(BACKEND_PORT),
-            "cache-inactive": CACHE_INACTIVE,
-            "cache-max-size": CACHE_MAX_SIZE,
-            "cache-proxy-cache-valid": CACHE_PROXY_CACHE_VALID,
-            "health-check-interval": HEALTHCHECK_INTERVAL_SECONDS,
-            "health-check-rise": 2,
-            "health-check-fall": 3,
-            "health-check-path": HEALTHCHECK_PATH,
-            "cache-healthcheck-ssl-verify": HEALTHCHECK_SSL_VERIFY,
         },
     )
 
@@ -109,12 +102,15 @@ async def test_ingress_configurator_integrates_with_content_cache(
     arrange: The content-cache, ingress-configurator, and mock haproxy-route
         applications deployed.
     act: Integrate content-cache with ingress-configurator, and ingress-configurator
-        with the mock haproxy-route provider.
+        with the mock haproxy-route provider. Check the cache configuration defaults,
+        then reconfigure ingress-configurator with non-default cache settings and check
+        the republished values.
     assert:
         1. Both content-cache and ingress-configurator become active, which requires each
            side to parse the other's cache-config data.
-        2. ingress-configurator publishes the cache configuration content-cache can read.
-        3. ingress-configurator forwards the cache backend published by content-cache to
+        2. ingress-configurator publishes the default cache configuration.
+        3. ingress-configurator republishes non-default cache configuration.
+        4. ingress-configurator forwards the cache backend published by content-cache to
            haproxy-route.
     """
     await model.integrate(f"{CACHE_APP_NAME}:cache-config", f"{INGRESS_APP_NAME}:cache-config")
@@ -135,8 +131,38 @@ async def test_ingress_configurator_integrates_with_content_cache(
         cache_app.units[0], "cache-config", INGRESS_APP_NAME
     )
     assert json.loads(ingress_data["backends"]) == [f"http://{BACKEND_ADDRESS}:{BACKEND_PORT}"]
-    # cache-fail-timeout is left unset to also cover the default path.
     assert ingress_data["fail_timeout"] == "30s"
+    assert json.loads(ingress_data["healthcheck_interval"]) == 10_000
+    assert ingress_data["healthcheck_path"] == "/"
+    assert json.loads(ingress_data["healthcheck_ssl_verify"]) is True
+    assert json.loads(ingress_data["healthcheck_valid_status"]) == [200]
+    assert json.loads(ingress_data["proxy_cache_valid"]) == []
+    assert ingress_data["cache_inactive"] == "10m"
+    assert ingress_data.get("cache_max_size", "") == ""
+
+    # 3.
+    await ingress_app.set_config(
+        {
+            "cache-fail-timeout": CACHE_FAIL_TIMEOUT,
+            "cache-inactive": CACHE_INACTIVE,
+            "cache-max-size": CACHE_MAX_SIZE,
+            "cache-proxy-cache-valid": CACHE_PROXY_CACHE_VALID,
+            "health-check-interval": HEALTHCHECK_INTERVAL_SECONDS,
+            "health-check-rise": 2,
+            "health-check-fall": 3,
+            "health-check-path": HEALTHCHECK_PATH,
+            "cache-healthcheck-ssl-verify": HEALTHCHECK_SSL_VERIFY,
+        }
+    )
+    await model.wait_for_idle(
+        [cache_app.name, ingress_app.name],
+        status="active",
+        timeout=30 * 60,
+    )
+    ingress_data = await get_relation_app_data(
+        cache_app.units[0], "cache-config", INGRESS_APP_NAME
+    )
+    assert ingress_data["fail_timeout"] == CACHE_FAIL_TIMEOUT
     assert json.loads(ingress_data["healthcheck_interval"]) == HEALTHCHECK_INTERVAL_SECONDS * 1000
     assert ingress_data["healthcheck_path"] == HEALTHCHECK_PATH
     assert json.loads(ingress_data["healthcheck_ssl_verify"]) is HEALTHCHECK_SSL_VERIFY
@@ -145,7 +171,7 @@ async def test_ingress_configurator_integrates_with_content_cache(
     assert ingress_data["cache_inactive"] == CACHE_INACTIVE
     assert ingress_data["cache_max_size"] == CACHE_MAX_SIZE
 
-    # 3.
+    # 4.
     cache_backend_data = await get_relation_unit_data(
         ingress_app.units[0], "cache-config", cache_app.units[0].name
     )
