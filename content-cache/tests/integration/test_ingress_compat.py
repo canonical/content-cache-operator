@@ -25,13 +25,13 @@ import pytest
 import pytest_asyncio
 from juju.application import Application
 from juju.model import Model
-from juju.unit import Unit
 
 from tests.integration.helpers import (
     CACHE_APP_NAME,
     CACHE_INACTIVE,
     CACHE_MAX_SIZE,
-    run_in_unit,
+    get_relation_app_data,
+    get_relation_unit_data,
 )
 
 INGRESS_APP_NAME = "ingress"
@@ -53,48 +53,6 @@ CACHE_PROXY_CACHE_VALID = "200 1h"
 HEALTHCHECK_INTERVAL_SECONDS = 30
 HEALTHCHECK_PATH = "/healthz"
 HEALTHCHECK_SSL_VERIFY = False
-
-
-async def _relation_app_data(unit: Unit, endpoint: str, remote_app: str) -> dict[str, str]:
-    """Read the application databag a remote app publishes over a relation.
-
-    Args:
-        unit: The unit to run ``relation-get`` on.
-        endpoint: The relation endpoint name on that unit.
-        remote_app: The remote application name owning the databag.
-
-    Returns:
-        The decoded application databag.
-    """
-    return_code, stdout, stderr = await run_in_unit(
-        unit=unit,
-        command=(f"relation-get --format=json --app -r $(relation-ids {endpoint}) - {remote_app}"),
-    )
-    assert return_code == 0, f"Failed to read {endpoint} application data: {stderr}"
-    data = json.loads(stdout or "{}")
-    assert isinstance(data, dict), f"Unexpected {endpoint} application data: {stdout}"
-    return data
-
-
-async def _relation_unit_data(unit: Unit, endpoint: str, remote_unit: str) -> dict[str, str]:
-    """Read a remote unit's databag over a relation.
-
-    Args:
-        unit: The unit to run ``relation-get`` on.
-        endpoint: The relation endpoint name on that unit.
-        remote_unit: The remote unit name owning the databag.
-
-    Returns:
-        The decoded unit databag.
-    """
-    return_code, stdout, stderr = await run_in_unit(
-        unit=unit,
-        command=f"relation-get --format=json -r $(relation-ids {endpoint}) - {remote_unit}",
-    )
-    assert return_code == 0, f"Failed to read {endpoint} unit data: {stderr}"
-    data = json.loads(stdout or "{}")
-    assert isinstance(data, dict), f"Unexpected {endpoint} unit data: {stdout}"
-    return data
 
 
 @pytest_asyncio.fixture(name="cache_app", scope="module")
@@ -175,7 +133,9 @@ async def test_ingress_configurator_integrates_with_content_cache(
     assert ingress_app.units[0].workload_status_message == "Ready"
 
     # 2.
-    ingress_data = await _relation_app_data(cache_app.units[0], "cache-config", INGRESS_APP_NAME)
+    ingress_data = await get_relation_app_data(
+        cache_app.units[0], "cache-config", INGRESS_APP_NAME
+    )
     assert json.loads(ingress_data["backends"]) == [f"http://{BACKEND_ADDRESS}:{BACKEND_PORT}"]
     assert ingress_data["fail_timeout"] == CACHE_FAIL_TIMEOUT
     assert json.loads(ingress_data["healthcheck_interval"]) == HEALTHCHECK_INTERVAL_SECONDS * 1000
@@ -187,11 +147,11 @@ async def test_ingress_configurator_integrates_with_content_cache(
     assert ingress_data["cache_max_size"] == CACHE_MAX_SIZE
 
     # 3.
-    cache_backend_data = await _relation_unit_data(
+    cache_backend_data = await get_relation_unit_data(
         ingress_app.units[0], "cache-config", cache_app.units[0].name
     )
     cache_backend = urlparse(str(cache_backend_data["cache-backend"]))
-    haproxy_data = await _relation_app_data(
+    haproxy_data = await get_relation_app_data(
         mock_haproxy_app.units[0], "provide-haproxy-route", INGRESS_APP_NAME
     )
     assert json.loads(haproxy_data["hosts"]) == [cache_backend.hostname]

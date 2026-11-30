@@ -10,6 +10,7 @@ to prove the wire format is still compatible.
 """
 
 import platform
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -33,7 +34,7 @@ from tests.integration.helpers import (
     HEALTHCHECK_VALID_STATUS_CONFIG_NAME,
     PROXY_CACHE_VALID_CONFIG_NAME,
     get_app_ip,
-    run_in_unit,
+    read_file,
 )
 
 OLD_CACHE_CHARM_NAME = "content-cache"
@@ -104,11 +105,8 @@ async def test_new_config_charm_integrates_with_old_content_cache(
     assert response.status_code == 200
     assert http_ok_message in response.text
 
-    return_code, stdout, stderr = await run_in_unit(
-        unit=old_cache_app.units[0],
-        command=f"cat /etc/nginx/sites-available/{CACHE_PORT}.conf",
+    nginx_config = await read_file(
+        old_cache_app.units[0], Path(f"/etc/nginx/sites-available/{CACHE_PORT}.conf")
     )
-    assert return_code == 0, f"Failed to read nginx configuration: {stderr}"
-    nginx_config = stdout or ""
     assert f"inactive={CACHE_INACTIVE}" in nginx_config
     assert f"max_size={CACHE_MAX_SIZE}" in nginx_config

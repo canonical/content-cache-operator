@@ -528,6 +528,48 @@ async def get_cache_backend(unit: Unit) -> str:
     return (stdout or "").strip()
 
 
+async def get_relation_app_data(unit: Unit, endpoint: str, remote_app: str) -> dict[str, str]:
+    """Read the application databag a remote app publishes over a relation.
+
+    Args:
+        unit: The unit to run ``relation-get`` on.
+        endpoint: The relation endpoint name on that unit.
+        remote_app: The remote application name owning the databag.
+
+    Returns:
+        The decoded application databag.
+    """
+    return_code, stdout, stderr = await run_in_unit(
+        unit=unit,
+        command=f"relation-get --format=json --app -r $(relation-ids {endpoint}) - {remote_app}",
+    )
+    assert return_code == 0, f"Failed to read {endpoint} application data: {stderr}"
+    data = json.loads(stdout or "{}")
+    assert isinstance(data, dict), f"Unexpected {endpoint} application data: {stdout}"
+    return data
+
+
+async def get_relation_unit_data(unit: Unit, endpoint: str, remote_unit: str) -> dict[str, str]:
+    """Read a remote unit's databag over a relation.
+
+    Args:
+        unit: The unit to run ``relation-get`` on.
+        endpoint: The relation endpoint name on that unit.
+        remote_unit: The remote unit name owning the databag.
+
+    Returns:
+        The decoded unit databag.
+    """
+    return_code, stdout, stderr = await run_in_unit(
+        unit=unit,
+        command=f"relation-get --format=json -r $(relation-ids {endpoint}) - {remote_unit}",
+    )
+    assert return_code == 0, f"Failed to read {endpoint} unit data: {stderr}"
+    data = json.loads(stdout or "{}")
+    assert isinstance(data, dict), f"Unexpected {endpoint} unit data: {stdout}"
+    return data
+
+
 async def run_in_unit(
     unit: Unit, command: str, timeout=None
 ) -> tuple[int, str | None, str | None]:
