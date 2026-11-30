@@ -140,15 +140,16 @@ from ops.model import RelationDataTypeError
 from pydantic import (
     AfterValidator,
     AnyHttpUrl,
-    BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
     TypeAdapter,
     ValidationError,
+    field_validator,
     model_validator,
 )
 from pydantic.dataclasses import dataclass as pydantic_dataclass
+from validators import hostname as validators_hostname
 
 # Interface API/patch version. The distribution version lives in pyproject.toml.
 LIBAPI = 0
@@ -174,9 +175,6 @@ _NGINX_SIZE_PATTERN = re.compile(r"[0-9]+[kmgKMG]")
 # deliberately not an RFC 3986 path grammar: percent-encoding is not accepted, and
 # Python's \w is Unicode-aware.
 _PATH_PATTERN = re.compile(r"[/\w.\-~!$&'()*+,;=:@]+", re.IGNORECASE)
-# The trailing $ is redundant under fullmatch, but is kept so the pattern stays
-# byte-identical to the provider's historical one.
-_HOSTNAME_SEGMENT_PATTERN = re.compile(r"(?!-)[A-Z\d-]{1,63}(?<!-)$", re.IGNORECASE)
 _URL_ADAPTER: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
 
 
@@ -323,35 +321,6 @@ def _validate_path(value: str) -> str:
     return value
 
 
-def _validate_hostname(value: str) -> str:
-    """Validate a hostname against the rules content-cache applies.
-
-    The empty string is accepted and returned unchanged, mirroring content-cache's
-    ``_validate_optional_hostname_value``: a caller passing ``""`` means "unset", not a
-    malformed hostname. Like None, it erases the key from the databag once encoded.
-
-    Args:
-        value: The value to validate.
-
-    Raises:
-        ValueError: When the hostname is too long or has an invalid segment.
-
-    Returns:
-        The validated value.
-    """
-    if not value:
-        return value
-    if len(value) > 255:
-        raise ValueError(f"Hostname cannot be longer than 255 characters: {value!r}")
-    for segment in value.split("."):
-        if _HOSTNAME_SEGMENT_PATTERN.fullmatch(segment) is None:
-            raise ValueError(
-                "Each hostname segment must be at most 63 characters and consist of "
-                f"alphanumeric characters and hyphens: {value!r}"
-            )
-    return value
-
-
 def _validate_proxy_cache_valid(value: str) -> str:
     """Validate a proxy_cache_valid entry, for example "200 301 1h".
 
@@ -405,7 +374,8 @@ _StatusCode = typing.Annotated[int, Field(ge=_MIN_STATUS_CODE, le=_MAX_STATUS_CO
 _ProxyCacheValid = typing.Annotated[str, AfterValidator(_validate_proxy_cache_valid)]
 
 
-class CacheConfigRequirerAppData(BaseModel):
+@pydantic_dataclass(frozen=True)
+class CacheConfigRequirerAppData:
     """Requirer application databag schema.
 
     Attributes:
@@ -421,8 +391,6 @@ class CacheConfigRequirerAppData(BaseModel):
         cache_max_size: Maximum total disk space used by the cache. Empty means no limit.
     """
 
-    model_config = ConfigDict(frozen=True)
-
     backends: typing.Annotated[list[_Backend], Field(min_length=1)]
     fail_timeout: typing.Annotated[str, AfterValidator(_validate_nginx_time)]
     healthcheck_interval: typing.Annotated[int, Field(gt=0)]
@@ -430,7 +398,7 @@ class CacheConfigRequirerAppData(BaseModel):
     healthcheck_valid_status: typing.Annotated[list[_StatusCode], Field(min_length=1)]
     healthcheck_ssl_verify: bool
     proxy_cache_valid: list[_ProxyCacheValid]
-    backend_hostname: typing.Annotated[str, AfterValidator(_validate_hostname)] | None = None
+    backend_hostname: str | None = None
     cache_inactive: typing.Annotated[
         str,
         BeforeValidator(_default_cache_inactive),
@@ -439,6 +407,14 @@ class CacheConfigRequirerAppData(BaseModel):
     cache_max_size: typing.Annotated[str, AfterValidator(_validate_nginx_size)] = (
         _DEFAULT_CACHE_MAX_SIZE
     )
+
+    @field_validator("backend_hostname")
+    @classmethod
+    def _validate_backend_hostname(cls, value: str | None) -> str | None:
+        """Validate the optional backend hostname with ``validators.hostname``."""
+        if value and not validators_hostname(value):
+            raise ValueError(f"Invalid hostname: {value!r}")
+        return value
 
     @model_validator(mode="after")
     def _validate_backends_and_hostname(self) -> "CacheConfigRequirerAppData":
@@ -495,7 +471,8 @@ def _validate_cache_backend(value: typing.Any) -> typing.Any:
     return value
 
 
-class CacheConfigProviderUnitData(BaseModel):
+@pydantic_dataclass(frozen=True, config=ConfigDict(populate_by_name=True))
+class CacheConfigProviderUnitData:
     """Provider unit databag schema.
 
     Attributes:
@@ -504,13 +481,11 @@ class CacheConfigProviderUnitData(BaseModel):
     """
 
     # Allow construction by field name as well as by the Juju databag alias.
-    model_config = ConfigDict(populate_by_name=True, frozen=True)
-
     cache_backend: typing.Annotated[
         AnyHttpUrl,
         Field(alias=_CACHE_BACKEND_FIELD_NAME),
         AfterValidator(_validate_cache_backend),
-    ]
+    ] = dataclasses.field(metadata={"alias": _CACHE_BACKEND_FIELD_NAME})
 
     @property
     def cache_backend_host(self) -> str:
@@ -520,10 +495,9 @@ class CacheConfigProviderUnitData(BaseModel):
         return str(ipaddress.ip_address(host))
 
 
-# Write-only schema for the provider unit databag. Relation.save serialises a pydantic
-# model with model_dump(mode="json"), so an AnyHttpUrl field would be normalised before
-# _encode sees it (for example by adding a trailing slash). Keeping the URL as a plain
-# string here preserves exactly the validated value the caller passed in.
+# Write-only schema for the provider unit databag. Reusing CacheConfigProviderUnitData
+# here would pass an AnyHttpUrl object to _encode, so keep the URL as a plain string to
+# preserve exactly the validated value the caller passed in.
 @pydantic_dataclass(frozen=True, config=ConfigDict(populate_by_name=True))
 class _CacheBackendUnitDatabag:
     """Provider unit databag write schema."""
@@ -534,7 +508,8 @@ class _CacheBackendUnitDatabag:
     ] = dataclasses.field(metadata={"alias": _CACHE_BACKEND_FIELD_NAME})
 
 
-class CacheConfigProviderUnitsData(BaseModel):
+@pydantic_dataclass(frozen=True)
+class CacheConfigProviderUnitsData:
     """Provider units databag.
 
     Attributes:
@@ -542,8 +517,6 @@ class CacheConfigProviderUnitsData(BaseModel):
         cache_backend_hosts: The cache backend hosts without IPv6 brackets.
         cache_backend_ports: The unique cache backend ports.
     """
-
-    model_config = ConfigDict(frozen=True)
 
     cache_backends: list[CacheConfigProviderUnitData]
 
