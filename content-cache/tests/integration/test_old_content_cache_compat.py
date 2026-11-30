@@ -28,10 +28,13 @@ from tests.integration.helpers import (
     HEALTHCHECK_VALID_STATUS_CONFIG_NAME,
     PROXY_CACHE_VALID_CONFIG_NAME,
     get_app_ip,
+    run_in_unit,
 )
 
 CACHE_APP_NAME = "cache"
 CONFIG_APP_NAME = "config"
+CACHE_INACTIVE = "1h"
+CACHE_MAX_SIZE = "1g"
 
 OLD_CACHE_CHARM_NAME = "content-cache"
 OLD_CACHE_CHANNEL = "1/edge"
@@ -83,8 +86,8 @@ async def test_new_config_charm_integrates_with_old_content_cache(
         {
             BACKENDS_CONFIG_NAME: f"http://{http_ok_ip}:80",
             FAIL_TIMEOUT_CONFIG_NAME: "30s",
-            CACHE_INACTIVE_CONFIG_NAME: "1h",
-            CACHE_MAX_SIZE_CONFIG_NAME: "1g",
+            CACHE_INACTIVE_CONFIG_NAME: CACHE_INACTIVE,
+            CACHE_MAX_SIZE_CONFIG_NAME: CACHE_MAX_SIZE,
             HEALTHCHECK_INTERVAL_CONFIG_NAME: "2123",
             HEALTHCHECK_PATH_CONFIG_NAME: "/",
             HEALTHCHECK_SSL_VERIFY_CONFIG_NAME: "false",
@@ -102,3 +105,12 @@ async def test_new_config_charm_integrates_with_old_content_cache(
     response = requests.get(f"http://{cache_ip}:{CACHE_PORT}/", timeout=300)
     assert response.status_code == 200
     assert http_ok_message in response.text
+
+    return_code, stdout, stderr = await run_in_unit(
+        unit=old_cache_app.units[0],
+        command=f"cat /etc/nginx/sites-available/{CACHE_PORT}.conf",
+    )
+    assert return_code == 0, f"Failed to read nginx configuration: {stderr}"
+    nginx_config = stdout or ""
+    assert f"inactive={CACHE_INACTIVE}" in nginx_config
+    assert f"max_size={CACHE_MAX_SIZE}" in nginx_config
