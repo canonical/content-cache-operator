@@ -19,8 +19,13 @@ from juju.model import Model
 
 from tests.integration.helpers import (
     BACKENDS_CONFIG_NAME,
+    CACHE_APP_NAME,
+    CACHE_INACTIVE,
     CACHE_INACTIVE_CONFIG_NAME,
+    CACHE_MAX_SIZE,
     CACHE_MAX_SIZE_CONFIG_NAME,
+    CACHE_PORT,
+    CONFIG_APP_NAME,
     FAIL_TIMEOUT_CONFIG_NAME,
     HEALTHCHECK_INTERVAL_CONFIG_NAME,
     HEALTHCHECK_PATH_CONFIG_NAME,
@@ -31,18 +36,11 @@ from tests.integration.helpers import (
     run_in_unit,
 )
 
-CACHE_APP_NAME = "cache"
-CONFIG_APP_NAME = "config"
-CACHE_INACTIVE = "1h"
-CACHE_MAX_SIZE = "1g"
-
 OLD_CACHE_CHARM_NAME = "content-cache"
 OLD_CACHE_CHANNEL = "1/edge"
 # content-cache revision published before the shared cache-config library. The 1/edge
 # track only publishes amd64 builds.
 OLD_CACHE_REVISIONS = {"x86_64": 547}
-
-CACHE_PORT = 30000
 
 
 @pytest_asyncio.fixture(name="old_cache_app", scope="module")

@@ -21,6 +21,14 @@ logger = logging.getLogger(__name__)
 TEST_SERVER_PATH = Path("tests/integration/scripts/test_server.py")
 TEST_SERVER_CERTIFICATE = Path("tests/integration/scripts/certificate.pem")
 
+CACHE_APP_NAME = "cache"
+CONFIG_APP_NAME = "config"
+CACHE_PORT = 30000
+
+# Non-default cache settings used to verify values cross the relation boundary.
+CACHE_INACTIVE = "1h"
+CACHE_MAX_SIZE = "1g"
+
 BACKENDS_CONFIG_NAME = "backends"
 BACKEND_HOSTNAME_CONFIG_NAME = "backend-hostname"
 CACHE_INACTIVE_CONFIG_NAME = "cache-inactive"
