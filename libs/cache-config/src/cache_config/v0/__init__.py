@@ -412,7 +412,7 @@ class CacheConfigRequirerAppData:
     @classmethod
     def _validate_backend_hostname(cls, value: str | None) -> str | None:
         """Validate the optional backend hostname with ``validators.hostname``."""
-        if value and not validators_hostname(value):
+        if value and not validators_hostname(value, may_have_port=False):
             raise ValueError(f"Invalid hostname: {value!r}")
         return value
 

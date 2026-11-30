@@ -155,6 +155,7 @@ def test_requirer_data_defaults():
         pytest.param("cache_max_size", "1t", id="invalid-cache-size-unit"),
         pytest.param("cache_max_size", "١m", id="non-ascii-cache-size"),
         pytest.param("backend_hostname", "invalid hostname", id="invalid-hostname"),
+        pytest.param("backend_hostname", "backend.example.com:8443", id="hostname-with-port"),
     ],
 )
 def test_requirer_data_rejects_invalid_fields(field, value):
