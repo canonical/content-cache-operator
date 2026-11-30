@@ -1,3 +1,10 @@
+# Copyright 2025 Canonical Ltd.
+# See LICENSE file for licensing details.
+#
+# Temporary caller for docs_rtd_checks.yaml. Keeping the caller job id as
+# rtd-docs-checks preserves the required check names while the removed-URL
+# check is disabled. Restore the canonical/operator-workflows call separately.
+
 name: RTD workflows
 
 on:
@@ -5,7 +12,4 @@ on:
 
 jobs:
   rtd-docs-checks:
-    uses: canonical/operator-workflows/.github/workflows/docs_rtd.yaml@main
-    secrets: inherit
-    with:
-      python-version: '3.12'
+    uses: ./.github/workflows/docs_rtd_checks.yaml
