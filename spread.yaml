@@ -10,6 +10,11 @@ backends:
     type: integration-test
     systems:
     - ubuntu-24.04
+    prepare: |
+      # pytest-operator requires charmcraft even when tests deploy prebuilt charms.
+      if ! command -v charmcraft >/dev/null 2>&1; then
+        snap install charmcraft --classic
+      fi
 environment:
   CONCIERGE: '$(HOST: echo "${CONCIERGE:-concierge.yaml}")'
   OPCLI_GIT_REF: '$(HOST: echo "${OPCLI_GIT_REF:-main}")'
