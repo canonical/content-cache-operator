@@ -36,16 +36,24 @@ that can be used for linting and formatting code when you're preparing contribut
 * ``tox run -e integration``: Runs integration tests.
 * `tox -e unit`: Runs the unit tests.
 
-For integration tests, you can use the `--config-charm-file` to speed up tests:
+Integration tests use the charm artifacts injected by the `opcli` pytest plugin. Build both
+charms from the repository root, then run the integration environment from `content-cache/`:
 
 ```shell
-tox run -e integration -- --config-charm-file=../content-cache-backends-config/content-cache-backends-config_amd64.charm
+uv tool install "opcli[cli] @ git+https://github.com/canonical/charm-ci.git@v1.0.2"
+opcli artifacts build
+cd content-cache
+tox run -e integration
 ```
 
-If you're iterating on integration tests, you can reuse existing resources with a command like the following one that will reuse the same model to run the basic tests:
+The plugin discovers `build/artifacts.build.yaml` and supplies the built
+`content-cache` and `content-cache-backends-config` charm paths automatically.
+
+If you're iterating on integration tests, you can reuse all deployed applications and the
+same model while running the basic tests:
 
 ```shell
-tox run -e integration -- --charm-file=content-cache_amd64.charm --config-charm-file=../content-cache-backends-config/content-cache-backends-config_amd64.charm --keep-models --model test-cc --no-deploy -k test_basic
+tox run -e integration -- --keep-models --model test-cc --no-deploy -k test_basic
 ```
 
 ### Build the charm
