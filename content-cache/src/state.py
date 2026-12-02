@@ -11,7 +11,7 @@ import ops
 import pydantic
 from pydantic.dataclasses import dataclass as pydantic_dataclass
 
-from cache_config.v0 import (
+from cache_config.v0.cache_config import (
     CacheConfigProvider,
     CacheConfigRequirerAppData,
     parse_requirer_app_data,

@@ -38,7 +38,7 @@ config changes, leader election, and relation creation as well:
 ```python
 import ops
 
-from cache_config.v0 import (
+from cache_config.v0.cache_config import (
     CACHE_CONFIG_RELATION_NAME,
     CacheConfigRequirer,
     InvalidCacheBackendsDataError,
@@ -102,7 +102,7 @@ relation. Relations whose data fails validation are reported separately in
 ```python
 from ops import CharmBase
 
-from cache_config.v0 import CacheConfigProvider
+from cache_config.v0.cache_config import CacheConfigProvider
 
 
 class ContentCacheCharm(CharmBase):

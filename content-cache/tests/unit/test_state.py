@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from cache_config.v0 import CacheConfigRequirerAppData, CacheConfigRequirersData
+from cache_config.v0.cache_config import CacheConfigRequirerAppData, CacheConfigRequirersData
 from errors import ConfigurationError, IntegrationDataError
 from state import (
     LocationConfig,
