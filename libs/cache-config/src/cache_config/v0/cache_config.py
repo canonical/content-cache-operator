@@ -155,25 +155,6 @@ from validators import hostname as validators_hostname
 LIBAPI = 0
 LIBPATCH = 0
 
-__all__ = [
-    "CACHE_CONFIG_RELATION_NAME",
-    "LIBAPI",
-    "LIBPATCH",
-    "CacheConfigError",
-    "CacheConfigIntegrationDataError",
-    "CacheConfigInvalidRelationDataError",
-    "CacheConfigProvider",
-    "CacheConfigProviderUnitData",
-    "CacheConfigProviderUnitsData",
-    "CacheConfigRelationDataError",
-    "CacheConfigRequirer",
-    "CacheConfigRequirerAppData",
-    "CacheConfigRequirersData",
-    "InvalidCacheBackendDataError",
-    "InvalidCacheBackendsDataError",
-    "parse_requirer_app_data",
-]
-
 logger = logging.getLogger(__name__)
 
 CACHE_CONFIG_RELATION_NAME = "cache-config"
