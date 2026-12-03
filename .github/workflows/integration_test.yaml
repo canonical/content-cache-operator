@@ -16,7 +16,6 @@ jobs:
       packages: write
       actions: read
     with:
-      charmcraft-channel: latest/edge
       # Both charms use `source: ..` in charmcraft.yaml, so charmcraft needs monorepo
       # mode to resolve the shared workspace.
       charmcraft-environments: |
