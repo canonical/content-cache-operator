@@ -1,0 +1,19 @@
+# Copyright 2026 Canonical Ltd.
+# See LICENSE file for licensing details.
+
+version: 1
+rocks: []
+charms:
+- name: content-cache
+  charmcraft-yaml: content-cache/charmcraft.yaml
+  channel: 1/edge
+  resources: {}
+  platforms:
+  - arch: amd64
+- name: content-cache-backends-config
+  charmcraft-yaml: content-cache-backends-config/charmcraft.yaml
+  channel: latest/edge
+  resources: {}
+  platforms:
+  - arch: amd64
+snaps: []

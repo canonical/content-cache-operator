@@ -1,0 +1,39 @@
+# Copyright 2026 Canonical Ltd.
+# See LICENSE file for licensing details.
+
+project: content-cache-operator
+path: /home/ubuntu/proj
+kill-timeout: 60m
+warn-timeout: 1m
+backends:
+  integration-test:
+    type: integration-test
+    systems:
+    - ubuntu-24.04
+    prepare: |
+      # pytest-operator requires charmcraft even when tests deploy prebuilt charms.
+      if ! command -v charmcraft >/dev/null 2>&1; then
+        snap install charmcraft --classic
+      fi
+environment:
+  CONCIERGE: '$(HOST: echo "${CONCIERGE:-concierge.yaml}")'
+  OPCLI_GIT_REF: '$(HOST: echo "${OPCLI_GIT_REF:-main}")'
+exclude:
+- .git
+- .tox
+- .venv
+- .*_cache
+integration-suites:
+  content-cache/tests/integration/:
+    summary: content-cache integration tests
+    working-dir: content-cache/
+    auto-discover: false
+    backends:
+    - integration-test
+    environment:
+      MODULE/test_basic: tests/integration/test_basic.py
+      MODULE/test_tls_cert: tests/integration/test_tls_cert.py
+      MODULE/test_healthchecks: tests/integration/test_healthchecks.py
+      MODULE/test_metric: tests/integration/test_metric.py
+      MODULE/test_ingress_compat: tests/integration/test_ingress_compat.py
+      MODULE/test_old_content_cache_compat: tests/integration/test_old_content_cache_compat.py

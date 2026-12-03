@@ -12,13 +12,6 @@ def pytest_addoption(parser: Parser):
     Args:
         parser: The pytest argument parser.
     """
-    parser.addoption("--charm-file", action="store", help="The prebuilt content-cache charm file.")
-    parser.addoption(
-        "--config-charm-file",
-        action="store",
-        help="The prebuilt content-cache-backends-config charm file.",
-    )
-
     parser.addoption(
         "--use-existing-app",
         action="append",
