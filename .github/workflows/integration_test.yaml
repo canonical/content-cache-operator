@@ -1,3 +1,6 @@
+# Copyright 2025 Canonical Ltd.
+# See LICENSE file for licensing details.
+
 name: Integration tests
 
 on:
@@ -6,33 +9,32 @@ on:
   - cron: "0 15 * * SAT"
 
 jobs:
-  # This test the content-cache and content-cache-backends-config charms together.
   integration-tests:
-    uses: 
-      canonical/operator-workflows/.github/workflows/integration_test.yaml@main
-    secrets: inherit
+    uses: canonical/charm-ci/.github/workflows/integration-test.yml@14b1cf49d48b9d5b96192d9bca2890c98b7295cf # v1.0.2
+    permissions:
+      contents: read
+      packages: write
+      actions: read
     with:
-      juju-channel: 3.6/stable
-      provider: lxd
-      modules: '["test_basic", "test_tls_cert", "test_healthchecks", "test_metric", "test_ingress_compat", "test_old_content_cache_compat"]'
-      pre-build-script: scripts/enable-charmcraft-monorepo.sh
-      working-directory: ./content-cache/
-      self-hosted-runner: false
-  # This is for building the content-cache-backends-config charm for the publish charm workflow.
-  build-content-cache-backends-config:
-    # Only build if the integration test succeeds.
-    needs: integration-tests
-    uses: 
-      canonical/operator-workflows/.github/workflows/integration_test.yaml@main
-    secrets: inherit
-    with:
-      juju-channel: 3.6/stable
-      provider: lxd
-      pre-build-script: scripts/enable-charmcraft-monorepo.sh
-      working-directory: ./content-cache-backends-config/
-  allure-report:
-    if: ${{ !cancelled() && github.event_name == 'schedule' }}
+      # Both charms use `source: ..` in charmcraft.yaml, so charmcraft needs monorepo
+      # mode to resolve the shared workspace.
+      charmcraft-environments: |
+        CHARMCRAFT_EXPERIMENTAL_MONOREPO=1
+
+  required_status_checks:
+    name: Required Integration Test Status Checks
+    runs-on: ubuntu-latest
     needs:
-    - integration-tests
-    - build-content-cache-backends-config
-    uses: canonical/operator-workflows/.github/workflows/allure_report.yaml@main
+      - integration-tests
+    if: always() && !cancelled()
+    timeout-minutes: 5
+    steps:
+      - name: Check integration-tests status
+        run: |
+          RESULT="${{ needs.integration-tests.result }}"
+          if [ "$RESULT" = "success" ] || [ "$RESULT" = "skipped" ]; then
+            exit 0
+          else
+            echo "integration-tests failed with status: $RESULT"
+            exit 1
+          fi

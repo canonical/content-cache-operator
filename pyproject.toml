@@ -25,6 +25,8 @@ members = ["libs/cache-config", "content-cache", "content-cache-backends-config"
 
 [tool.uv.sources]
 content-cache-config = { workspace = true }
+# opcli is published only from the charm-ci git repository, not PyPI.
+opcli = { git = "https://github.com/canonical/charm-ci.git", tag = "v1.0.2" }
 
 [dependency-groups]
 fmt = [
@@ -60,6 +62,7 @@ integration = [
     "allure-pytest>=2.8.18",
     "allure-pytest-collection-report @ git+https://github.com/canonical/data-platform-workflows@v24.0.0#subdirectory=python/pytest_plugins/allure_pytest_collection_report",
     "juju",
+    "opcli",
     # pytest-operator pins pytest-asyncio<0.23, which is incompatible with pytest 9.
     "pytest<9",
     "pytest-asyncio",
