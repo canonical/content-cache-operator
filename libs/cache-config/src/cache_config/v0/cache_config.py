@@ -38,7 +38,7 @@ config changes, leader election, and relation creation as well:
 ```python
 import ops
 
-from cache_config.v0 import (
+from cache_config.v0.cache_config import (
     CACHE_CONFIG_RELATION_NAME,
     CacheConfigRequirer,
     InvalidCacheBackendsDataError,
@@ -102,7 +102,7 @@ relation. Relations whose data fails validation are reported separately in
 ```python
 from ops import CharmBase
 
-from cache_config.v0 import CacheConfigProvider
+from cache_config.v0.cache_config import CacheConfigProvider
 
 
 class ContentCacheCharm(CharmBase):
@@ -121,7 +121,7 @@ class ContentCacheCharm(CharmBase):
 
 ## Maintaining this library
 
-This file is the single source of truth; do not add vendored copies. The charms in this
+This module is the single source of truth; do not add vendored copies. The charms in this
 monorepo install the package from `libs/cache-config` through a local UV source, while external
 charms use a commit-pinned git dependency. Increment `LIBPATCH` for a backwards-compatible
 change and the package's major version together with `LIBAPI` for a breaking change.

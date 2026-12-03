@@ -12,7 +12,7 @@ from ops import CharmBase, Relation
 from ops.testing import Harness
 from pydantic import TypeAdapter, ValidationError
 
-from cache_config.v0 import (
+from cache_config.v0.cache_config import (
     CacheConfigProvider,
     CacheConfigProviderUnitData,
     CacheConfigProviderUnitsData,

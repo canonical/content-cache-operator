@@ -21,8 +21,18 @@ logger = logging.getLogger(__name__)
 TEST_SERVER_PATH = Path("tests/integration/scripts/test_server.py")
 TEST_SERVER_CERTIFICATE = Path("tests/integration/scripts/certificate.pem")
 
+CACHE_APP_NAME = "cache"
+CONFIG_APP_NAME = "config"
+CACHE_PORT = 30000
+
+# Non-default cache settings used to verify values cross the relation boundary.
+CACHE_INACTIVE = "1h"
+CACHE_MAX_SIZE = "1g"
+
 BACKENDS_CONFIG_NAME = "backends"
 BACKEND_HOSTNAME_CONFIG_NAME = "backend-hostname"
+CACHE_INACTIVE_CONFIG_NAME = "cache-inactive"
+CACHE_MAX_SIZE_CONFIG_NAME = "cache-max-size"
 HEALTHCHECK_INTERVAL_CONFIG_NAME = "healthcheck-interval"
 HEALTHCHECK_PATH_CONFIG_NAME = "healthcheck-path"
 HEALTHCHECK_SSL_VERIFY_CONFIG_NAME = "healthcheck-ssl-verify"
@@ -516,6 +526,48 @@ async def get_cache_backend(unit: Unit) -> str:
     )
     assert return_code == 0, f"Failed to get cache-backend: {stderr}"
     return (stdout or "").strip()
+
+
+async def get_relation_app_data(unit: Unit, endpoint: str, remote_app: str) -> dict[str, str]:
+    """Read the application databag a remote app publishes over a relation.
+
+    Args:
+        unit: The unit to run ``relation-get`` on.
+        endpoint: The relation endpoint name on that unit.
+        remote_app: The remote application name owning the databag.
+
+    Returns:
+        The decoded application databag.
+    """
+    return_code, stdout, stderr = await run_in_unit(
+        unit=unit,
+        command=f"relation-get --format=json --app -r $(relation-ids {endpoint}) - {remote_app}",
+    )
+    assert return_code == 0, f"Failed to read {endpoint} application data: {stderr}"
+    data = json.loads(stdout or "{}")
+    assert isinstance(data, dict), f"Unexpected {endpoint} application data: {stdout}"
+    return data
+
+
+async def get_relation_unit_data(unit: Unit, endpoint: str, remote_unit: str) -> dict[str, str]:
+    """Read a remote unit's databag over a relation.
+
+    Args:
+        unit: The unit to run ``relation-get`` on.
+        endpoint: The relation endpoint name on that unit.
+        remote_unit: The remote unit name owning the databag.
+
+    Returns:
+        The decoded unit databag.
+    """
+    return_code, stdout, stderr = await run_in_unit(
+        unit=unit,
+        command=f"relation-get --format=json -r $(relation-ids {endpoint}) - {remote_unit}",
+    )
+    assert return_code == 0, f"Failed to read {endpoint} unit data: {stderr}"
+    data = json.loads(stdout or "{}")
+    assert isinstance(data, dict), f"Unexpected {endpoint} unit data: {stdout}"
+    return data
 
 
 async def run_in_unit(
