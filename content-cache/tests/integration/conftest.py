@@ -133,10 +133,10 @@ async def deploy_applications_fixture(
         config_charm_file, config_alt_app_name, base="ubuntu@24.04", num_units=0
     )
     cert_app_deploy = model.deploy(
-        CERT_CHARM_NAME, cert_app_name, channel="latest/edge", base="ubuntu@22.04"
+        CERT_CHARM_NAME, cert_app_name, channel="1/stable", base="ubuntu@22.04"
     )
     cache_lego_app_deploy = model.deploy(
-        CACHE_LEGO_CHARM_NAME, cache_lego_app_name, channel="latest/edge", base="ubuntu@22.04"
+        CACHE_LEGO_CHARM_NAME, cache_lego_app_name, channel="1/stable", base="ubuntu@22.04"
     )
     metric_app_deploy = model.deploy(
         METRIC_CHARM_NAME,
