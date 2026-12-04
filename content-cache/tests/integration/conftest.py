@@ -12,7 +12,7 @@ import pytest
 import pytest_asyncio
 from juju.application import Application
 from juju.model import Model
-from pytest_operator.plugin import OpsTest
+from opcli.pytest_plugin import CharmPathList
 
 from tests.integration.helpers import (
     CacheTester,
@@ -66,25 +66,15 @@ def metric_app_name_fixture() -> str:
 
 
 @pytest.fixture(name="charm_file", scope="module")
-def charm_file_fixture(pytestconfig: pytest.Config) -> str:
-    """Path to the prebuilt charm."""
-    file = pytestconfig.getoption("--charm-file")
-    assert file, "Please specify the --charm-file"
-    return f"./{file}"
+def charm_file_fixture(charm_paths: dict[str, CharmPathList]) -> str:
+    """Path to the prebuilt content-cache charm."""
+    return charm_paths["content-cache"].path
 
 
-@pytest_asyncio.fixture(name="config_charm_file", scope="module")
-async def config_charm_file_fixture(
-    ops_test: OpsTest, pytestconfig: pytest.Config
-) -> AsyncIterator[str]:
-    """Build the configuration charm file and return the path."""
-    file = pytestconfig.getoption("--config-charm-file")
-    if file:
-        yield file
-        return
-
-    path = await ops_test.build_charm("../content-cache-backends-config")
-    yield str(path)
+@pytest.fixture(name="config_charm_file", scope="module")
+def config_charm_file_fixture(charm_paths: dict[str, CharmPathList]) -> str:
+    """Path to the prebuilt content-cache-backends-config charm."""
+    return charm_paths["content-cache-backends-config"].path
 
 
 @pytest_asyncio.fixture(name="model", scope="module")
@@ -133,10 +123,10 @@ async def deploy_applications_fixture(
         config_charm_file, config_alt_app_name, base="ubuntu@24.04", num_units=0
     )
     cert_app_deploy = model.deploy(
-        CERT_CHARM_NAME, cert_app_name, channel="latest/edge", base="ubuntu@22.04"
+        CERT_CHARM_NAME, cert_app_name, channel="1/edge", base="ubuntu@24.04"
     )
     cache_lego_app_deploy = model.deploy(
-        CACHE_LEGO_CHARM_NAME, cache_lego_app_name, channel="latest/edge", base="ubuntu@22.04"
+        CACHE_LEGO_CHARM_NAME, cache_lego_app_name, channel="1/edge", base="ubuntu@24.04"
     )
     metric_app_deploy = model.deploy(
         METRIC_CHARM_NAME,

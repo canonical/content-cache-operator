@@ -9,7 +9,7 @@ import logging
 
 import ops
 
-from cache_config.v0 import (
+from cache_config.v0.cache_config import (
     CacheConfigRelationDataError,
     CacheConfigRequirer,
 )
