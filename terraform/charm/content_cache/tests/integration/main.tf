@@ -25,7 +25,7 @@ resource "juju_application" "self_signed_certificates" {
   model_uuid = var.model_uuid
   charm {
     name    = "self-signed-certificates"
-    channel = "latest/stable"
+    channel = "1/stable"
   }
 }
 
