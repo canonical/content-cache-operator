@@ -64,7 +64,7 @@ integration = [
     "juju",
     "opcli",
     # pytest-operator pins pytest-asyncio<0.23, which is incompatible with pytest 9.
-    "pytest<9",
+    "pytest<10",
     "pytest-asyncio",
     "pytest-operator",
     "requests>=2,<3",
