@@ -27,7 +27,7 @@ parts:
   nginx-module-lua-upstream:
     plugin: dump
     source: https://github.com/openresty/lua-upstream-nginx-module.git
-    source-commit: fa7620c619b623f98e276def0fc334dd3457e413 # nginxUpstreamLuaModuleCommit <- DO NOT REMOVE, used by renovate
+    source-commit: 20a81f9a815e768f69d612b84ad8f6f7de25ccaa # nginxUpstreamLuaModuleCommit <- DO NOT REMOVE, used by renovate
     build-packages:
       - git
       - dpkg-dev
@@ -47,7 +47,7 @@ parts:
   nginx-upstream-healthcheck:
     plugin: dump
     source: https://github.com/openresty/lua-resty-upstream-healthcheck.git
-    source-commit: 5e0dc071bae98609a1b3aadfd2e60234fa2f0465 # luaHealthchecksCommit <- DO NOT REMOVE, used by renovate
+    source-commit: e983e3f3a38e4e02a6cddb41f9a37e3b6e0dcfc8 # luaHealthchecksCommit <- DO NOT REMOVE, used by renovate
     override-build:
       cp /root/parts/nginx-upstream-healthcheck/src/lib/resty/upstream/healthcheck.lua /root/stage/
     prime:
