@@ -95,7 +95,6 @@ Thinking about using the content cache charm for your next project?
 
 .. toctree::
     :hidden:
-    :maxdepth: 1
 
     Tutorial <tutorial/index>
     How-to guides <how-to/index>
