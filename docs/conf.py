@@ -86,23 +86,6 @@ html_context = {
 }
 
 
-<<<<<<< before updating
-html_extra_path = []
-
-# Allow opt-in build of the OpenAPI "Hello" example so docs stay clean by default.
-if os.getenv("OPENAPI", ""):
-    tags.add("openapi")
-    html_extra_path.append("how-to/assets/openapi.yaml")
-
-# Enable the edit button on pages
-html_theme_options = {
-    "source_edit_link": "https://github.com/canonical/content-cache-operator",
-}
-
-
-
-=======
->>>>>>> after updating
 # Project slug for Read the Docs
 slug = "juju/docs/content-cache-charms"
 
@@ -258,22 +241,6 @@ html_js_files = [
     "js/overwrite_links.js",
 ]
 
-<<<<<<< before updating
-# Specifies a reST snippet to be appended to each .rst file
-rst_epilog = """
-.. include:: /reuse/links.txt
-.. include:: /reuse/substitutions.txt
-"""
-
-# Workaround for https://github.com/canonical/canonical-sphinx/issues/34
-if "discourse_prefix" not in html_context and "discourse" in html_context:
-    html_context["discourse_prefix"] = f"{html_context['discourse']}/t/"
-
-# Load MyST substitutions from YAML
-if os.path.exists("./reuse/substitutions.yaml"):
-    with open("./reuse/substitutions.yaml", "r") as fd:
-        myst_substitutions = yaml.safe_load(fd.read())
-=======
 # Applies the Canonical PDF styling and configuration
 set_modern_pdf_config = True
 
@@ -281,7 +248,6 @@ set_modern_pdf_config = True
 # rst_prolog = """
 # .. |charm| replace:: MyCharm
 # """
->>>>>>> after updating
 
 # Intersphinx mappings for cross-referencing external documentation.
 intersphinx_mapping = {
