@@ -12,9 +12,9 @@ import yaml
 # A complete list of built-in Sphinx configuration values:
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 #
-# The Sphinx Stack uses the Canonical Sphinx theme to keep all documentation consistent
+# The Sphinx Stack uses the Ulwazi theme to keep all documentation consistent
 # and on brand:
-# https://github.com/canonical/canonical-sphinx
+# https://github.com/canonical/ulwazi
 
 #######################
 # Project information #
@@ -32,10 +32,6 @@ copyright = f"{datetime.date.today().year}"
 # Version
 version = f"{os.environ.get('READTHEDOCS_VERSION', 'local')}"
 
-# Sidebar documentation title
-# To disable the title, set it to an empty string.
-html_title = project + " documentation"
-
 # Documentation website URL
 
 ogp_site_url = f"https://canonical.com/juju/docs/content-cache-charms/{version}/"
@@ -50,14 +46,16 @@ ogp_image = "https://assets.ubuntu.com/v1/cc828679-docs_illustration.svg"
 # Product favicon; shown in bookmarks, browser tabs, etc.
 
 
+# The theme for the HTML output
+html_theme = "ulwazi"
+
 # Dictionary of values to pass into the Sphinx context for all pages:
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#confval-html_context
 html_context = {
     # Product page URL; can be different from product docs URL
     "product_page": "charmhub.io/content-cache",
-
-    # Your Discourse instance URL
-    "discourse": "https://discourse.charmhub.io",
+    # Discourse instance URL
+    "discourse": "https://discourse.charmhub.io/",
     # Your Mattermost channel URL
     "mattermost": "",
     # Your Matrix channel URL
@@ -67,16 +65,17 @@ html_context = {
     # each page.
     "github_url": "https://github.com/canonical/content-cache-operator",
     # Docs branch in the repo; used in links for viewing the source files
-    "repo_default_branch": "main",
+    "repo_branch": "main",
     # Docs location in the repo; used in links for viewing the source files
     "repo_folder": "/docs/",
-    # TODO: To enable or disable the Previous / Next buttons at the bottom of pages
-    # Valid options: none, prev, next, both
-    # "sequential_nav": "",
-    # TODO: To enable listing contributors on individual pages, set to True
-    "display_contributors": False,
-    # Required for feedback button
-    "github_issues": "enabled",
+    # Docs source file extension; used in links for viewing the source files
+    "default_source_extension": ".md",
+    # Shows the feedback button and the edit/view source links; requires github_url
+    "feedback": True,
+    # Brand configuration for the leftmost entry in the banner
+    "logo_title": "Canonical",
+    "logo_link_URL": "https://canonical.com",
+    "logo_img_URL": "https://assets.ubuntu.com/v1/82818827-CoF_white.svg",
     # Passes the top-level 'author' value to the theme
     "author": author,
     # Documentation license information
@@ -85,20 +84,6 @@ html_context = {
         "url": "https://github.com/canonical/content-cache-operator/blob/main/LICENSE",
     },
 }
-
-
-html_extra_path = []
-
-# Allow opt-in build of the OpenAPI "Hello" example so docs stay clean by default.
-if os.getenv("OPENAPI", ""):
-    tags.add("openapi")
-    html_extra_path.append("how-to/assets/openapi.yaml")
-
-# Enable the edit button on pages
-html_theme_options = {
-    "source_edit_link": "https://github.com/canonical/content-cache-operator",
-}
-
 
 
 # Project slug for Read the Docs
@@ -136,7 +121,8 @@ sitemap_excludes = [
 ################################
 
 html_static_path = ["_static"]
-templates_path = ["_templates"]
+# To override theme templates, add them to docs/_templates/ and uncomment the next line.
+# templates_path = ["_templates"]
 
 #############
 # Redirects #
@@ -173,6 +159,9 @@ llms_txt_description = textwrap.dedent(
 # and is likewise unhandled by the markdown builder.
 llms_txt_suppress_unknown_node_warnings = ["meta", "mermaid", "PassthroughTextElement"]
 
+# Generates an llms-full.txt file containing the content of all pages
+llms_txt_full_build = True
+
 # The base URL for references built by sphinx-markdown-builder.
 if os.environ.get("READTHEDOCS"):
     markdown_http_base = html_baseurl
@@ -208,8 +197,8 @@ linkcheck_retries = 3
 # Custom Sphinx extensions beyond what the template provides.
 # Re-add any project-specific extensions here during onboarding (Phase 6).
 extensions = [
-    "canonical_sphinx",
-    "notfound.extension",
+    "ulwazi",
+    "myst_parser",
     "sphinx_design",
     "sphinx_rerediraffe",
     "sphinx_reredirects",
@@ -218,9 +207,9 @@ extensions = [
     "sphinxcontrib.mermaid",
     "sphinxext.opengraph",
     "sphinx_config_options",
-    "sphinx_contributor_listing",
     "sphinx_filtered_toctree",
     "sphinx_llm.txt",
+    "sphinx_modern_pdf_style",
     "sphinx_related_links",
     "sphinx_roles",
     "sphinx_terminal",
@@ -240,6 +229,7 @@ myst_fence_as_directive = {"mermaid"}
 # Excludes files or directories from processing
 exclude_patterns = [
     ".venv*",
+    "_dev",
 ]
 
 html_css_files = [
@@ -251,20 +241,13 @@ html_js_files = [
     "js/overwrite_links.js",
 ]
 
-# Specifies a reST snippet to be appended to each .rst file
-rst_epilog = """
-.. include:: /reuse/links.txt
-.. include:: /reuse/substitutions.txt
-"""
+# Applies the Canonical PDF styling and configuration
+set_modern_pdf_config = True
 
-# Workaround for https://github.com/canonical/canonical-sphinx/issues/34
-if "discourse_prefix" not in html_context and "discourse" in html_context:
-    html_context["discourse_prefix"] = f"{html_context['discourse']}/t/"
-
-# Load MyST substitutions from YAML
-if os.path.exists("./reuse/substitutions.yaml"):
-    with open("./reuse/substitutions.yaml", "r") as fd:
-        myst_substitutions = yaml.safe_load(fd.read())
+# A string of reStructuredText included at the beginning of every source file.
+# rst_prolog = """
+# .. |charm| replace:: MyCharm
+# """
 
 # Intersphinx mappings for cross-referencing external documentation.
 intersphinx_mapping = {
