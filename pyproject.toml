@@ -36,6 +36,7 @@ lint = [
     "codespell",
     "factory-boy>=3,<4",
     "mypy",
+    "ops[testing]",
     "pylint",
     "pytest",
     "pytest-asyncio",
@@ -49,6 +50,7 @@ lint = [
 unit = [
     "coverage[toml]",
     "factory-boy>=3,<4",
+    "ops[testing]",
     "pytest",
 ]
 coverage-report = [
