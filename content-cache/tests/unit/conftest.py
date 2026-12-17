@@ -4,13 +4,9 @@
 """Fixtures for unit tests."""
 
 from pathlib import Path
-from typing import Iterator
 from unittest.mock import MagicMock
 
 import pytest
-from ops.testing import Harness
-
-from charm import ContentCacheCharm
 
 SAMPLE_INTEGRATION_DATA = {
     "backends": '["http://10.10.1.1:80", "http://10.10.2.2:80"]',
@@ -81,34 +77,3 @@ def mock_nginx_manager_fixture(monkeypatch) -> MagicMock:
         "charm.get_cache_backend_url", MagicMock(return_value="http://10.0.0.1:8080")
     )
     return mock_nginx_manager
-
-
-@pytest.fixture(name="harness", scope="function")
-def harness_fixture(monkeypatch, mock_nginx_manager: MagicMock) -> Iterator[Harness]:
-    """The ops testing harness fixture.
-
-    The mock_nginx_manager is to ensure the nginx_manager module is patched.
-    """
-    harness = Harness(ContentCacheCharm)
-    harness.add_network("10.0.0.1", endpoint="certificates")
-    harness.set_leader(True)
-    harness.begin_with_initial_hooks()
-    yield harness
-    harness.cleanup()
-
-
-@pytest.fixture(name="charm", scope="function")
-def charm_fixture(harness: Harness) -> ContentCacheCharm:
-    """The charm fixture."""
-    return harness.charm
-
-
-@pytest.fixture(name="follower_harness", scope="function")
-def follower_harness_fixture(monkeypatch, mock_nginx_manager: MagicMock) -> Iterator[Harness]:
-    """A non-leader harness for follower-side behavior."""
-    harness = Harness(ContentCacheCharm)
-    harness.add_network("10.0.0.1", endpoint="certificates")
-    harness.set_leader(False)
-    harness.begin_with_initial_hooks()
-    yield harness
-    harness.cleanup()
