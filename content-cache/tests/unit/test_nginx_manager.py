@@ -6,13 +6,15 @@
 import base64
 from unittest.mock import MagicMock
 
+import nginx
 import pytest
 import requests
 
 import ca_certs
 import nginx_manager
+import nginx_s3
 from errors import NginxFileError
-from state import LocationConfig
+from state import LocationConfig, S3Config
 from tests.unit.conftest import SAMPLE_INTEGRATION_DATA
 
 SAMPLE_HTTPS_EXTRA = {
@@ -988,3 +990,192 @@ def test_update_config_enabling_salt_writes_module_before_reload(
 
     assert module_existed_during_reload == [True]
     assert nginx_manager.NGINX_CLIENT_IP_SALT_LUA_PATH.exists()
+
+
+S3_LOCATION_DATA = {
+    **SAMPLE_INTEGRATION_DATA,
+    "backend_hostname": "radosgw.example.com",
+    "s3_bucket": "example-cache-site",
+    "s3_endpoint": "http://radosgw.example.com",
+    "s3_region": "default",
+}
+S3_CREDENTIALS_PAIR = ("AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY")
+
+
+def _with_s3(config: LocationConfig) -> LocationConfig:
+    """Return the configuration with S3 signing enabled for example-cache-site.
+
+    Args:
+        config: A location configuration.
+
+    Returns:
+        The same configuration, signing its backend requests.
+    """
+    access_key, secret_key = S3_CREDENTIALS_PAIR
+    s3 = S3Config(
+        bucket="example-cache-site",
+        region="default",
+        access_key=access_key,
+        secret_key=secret_key,  # type: ignore[arg-type]
+    )
+    return config.model_copy(update={"s3": s3})
+
+
+def _patch_successful_reload(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the nginx configuration check and reload succeed.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr("nginx_manager.execute_command", MagicMock(return_value=(0, "", "")))
+    monkeypatch.setattr("nginx_manager._systemctl_status_check", MagicMock(return_value=True))
+
+
+def _s3_location_config() -> LocationConfig:
+    """Return a LocationConfig with S3 signing enabled over an HTTP backend."""
+    return _with_s3(LocationConfig.from_integration_data(S3_LOCATION_DATA))
+
+
+def test_get_location_config_keys_s3_signs_requests(patch_nginx_manager: None):
+    """
+    arrange: A LocationConfig with S3 signing over an HTTP backend.
+    act: Call _get_location_config_keys.
+    assert: The location only allows GET/HEAD, sets the signing inputs, includes the site's
+        credentials file, proxies to $s3_uri with the signed headers, keys the cache on
+        $s3_uri, sets the signed Host header and hides backend errors and headers.
+    """
+    keys = nginx_manager._get_location_config_keys(_s3_location_config(), "backend-30001", "30001")
+
+    content = nginx.dumps(nginx.Conf(nginx.Location("/", *keys)))
+    assert "limit_except GET HEAD {\n        deny all;\n    }" in content
+    assert 'set $s3_bucket "example-cache-site";' in content
+    assert 'set $s3_region "default";' in content
+    assert 'set $s3_host "radosgw.example.com";' in content
+    assert f"include {nginx_manager.NGINX_SECRETS_PATH / 's3_30001.conf'};" in content
+    assert "proxy_pass http://backend-30001$s3_uri;" in content
+    assert "proxy_set_header Authorization $s3_auth;" in content
+    assert "proxy_set_header x-amz-date $s3_date;" in content
+    assert "proxy_set_header x-amz-content-sha256 $s3_payload_hash;" in content
+    assert "proxy_cache_key $s3_uri;" in content
+    # Host is part of the signature, so it is set even though the backend is plain HTTP.
+    assert "proxy_set_header Host radosgw.example.com;" in content
+    assert "proxy_intercept_errors on;" in content
+    assert f"error_page 403 404 {nginx_s3.NOT_FOUND_LOCATION};" in content
+    assert "proxy_hide_header x-amz-request-id;" in content
+    assert "http://backend-30001/;" not in content
+    assert "proxy_ssl_verify" not in content
+    assert S3_CREDENTIALS_PAIR[1] not in content
+
+
+def test_get_location_config_keys_s3_https_adds_tls_once(patch_nginx_manager: None):
+    """
+    arrange: A LocationConfig with S3 signing over an HTTPS backend.
+    act: Call _get_location_config_keys.
+    assert: TLS verification is configured and the Host header is set exactly once.
+    """
+    data = {
+        **S3_LOCATION_DATA,
+        "backends": '["https://10.10.1.1:443"]',
+        "s3_endpoint": "https://radosgw.example.com",
+    }
+    config = _with_s3(LocationConfig.from_integration_data(data))
+
+    keys = nginx_manager._get_location_config_keys(config, "backend-30001", "30001")
+
+    content = nginx.dumps(nginx.Conf(nginx.Location("/", *keys)))
+    assert "proxy_pass https://backend-30001$s3_uri;" in content
+    assert "proxy_ssl_verify on;" in content
+    assert content.count("proxy_set_header Host ") == 1
+
+
+def test_get_location_config_keys_http_without_s3_has_no_host_header(patch_nginx_manager: None):
+    """
+    arrange: A plain HTTP LocationConfig with a backend hostname but no S3 signing.
+    act: Call _get_location_config_keys.
+    assert: The Host header is left unchanged, as before this feature.
+    """
+    data = {**SAMPLE_INTEGRATION_DATA, "backend_hostname": "backend.example.com"}
+    config = LocationConfig.from_integration_data(data)
+
+    keys = nginx_manager._get_location_config_keys(config, "backend-1")
+
+    assert not any("proxy_set_header Host" in k.as_strings for k in keys)
+
+
+def test_update_config_with_s3_writes_credentials_and_loads_njs(
+    monkeypatch: pytest.MonkeyPatch, patch_nginx_manager: None
+):
+    """
+    arrange: An S3 site configuration.
+    act: Call update_and_load_config.
+    assert: The site's root-only credentials file holds the base64-encoded keys and not the
+        raw secret key, the njs module and signing code are loaded, and the server block
+        answers directory paths and intercepted errors itself.
+    """
+    _patch_successful_reload(monkeypatch)
+    port = 30001
+
+    nginx_manager.update_and_load_config({1: (port, _s3_location_config())}, "mock-test_0")
+
+    credentials_path = nginx_manager.NGINX_SECRETS_PATH / f"s3_{port}.conf"
+    credentials = credentials_path.read_text()
+    access_key, secret_key = S3_CREDENTIALS_PAIR
+    assert f'set $s3_access_key "{base64.b64encode(access_key.encode()).decode()}";' in credentials
+    assert f'set $s3_secret_key "{base64.b64encode(secret_key.encode()).decode()}";' in credentials
+    assert secret_key not in credentials
+    assert credentials_path.stat().st_mode & 0o777 == 0o600
+
+    site_config = nginx_manager._get_sites_enabled_path(str(port)).read_text()
+    assert secret_key not in site_config
+    assert "location ~ /$" in site_config
+    assert f"location {nginx_s3.NOT_FOUND_LOCATION}" in site_config
+
+    modules = (nginx_manager.NGINX_MODULES_ENABLED_PATH / "lua_upstream.conf").read_text()
+    assert f"load_module {nginx_s3.NJS_MODULE};" in modules
+    signing = nginx_manager._get_http_config_path(nginx_manager.NGINX_S3_SIGNING_CONF_NAME)
+    signing_config = signing.read_text()
+    assert f"js_path {nginx_manager.NGINX_NJS_PATH}/;" in signing_config
+    assert "js_import s3_sign from s3_sign.js;" in signing_config
+    assert "js_set $s3_auth s3_sign.auth;" in signing_config
+
+
+def test_update_config_without_s3_does_not_load_njs(
+    monkeypatch: pytest.MonkeyPatch, patch_nginx_manager: None
+):
+    """
+    arrange: A plain site configuration.
+    act: Call update_and_load_config.
+    assert: Neither the njs module nor the signing code are loaded.
+    """
+    _patch_successful_reload(monkeypatch)
+    plain_config = LocationConfig.from_integration_data(SAMPLE_INTEGRATION_DATA)
+
+    nginx_manager.update_and_load_config({1: (30001, plain_config)}, "mock-test_0")
+
+    modules = (nginx_manager.NGINX_MODULES_ENABLED_PATH / "lua_upstream.conf").read_text()
+    assert nginx_s3.NJS_MODULE not in modules
+    assert not nginx_manager._get_http_config_path(
+        nginx_manager.NGINX_S3_SIGNING_CONF_NAME
+    ).exists()
+
+
+def test_update_config_removes_stale_s3_credentials(
+    monkeypatch: pytest.MonkeyPatch, patch_nginx_manager: None
+):
+    """
+    arrange: The credentials file of an S3 site that no longer exists.
+    act: Call update_and_load_config with only a plain site.
+    assert: The stale credentials file is removed.
+    """
+    _patch_successful_reload(monkeypatch)
+    nginx_s3.write_credentials(
+        nginx_manager.NGINX_SECRETS_PATH,
+        "30005",
+        _s3_location_config().s3,
+        "www-data",  # type: ignore[arg-type]
+    )
+    plain_config = LocationConfig.from_integration_data(SAMPLE_INTEGRATION_DATA)
+
+    nginx_manager.update_and_load_config({1: (30001, plain_config)}, "mock-test_0")
+
+    assert not (nginx_manager.NGINX_SECRETS_PATH / "s3_30005.conf").exists()
