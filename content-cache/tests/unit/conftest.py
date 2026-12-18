@@ -7,6 +7,9 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from ops import testing
+
+from charm import ContentCacheCharm
 
 SAMPLE_INTEGRATION_DATA = {
     "backends": '["http://10.10.1.1:80", "http://10.10.2.2:80"]',
@@ -77,3 +80,10 @@ def mock_nginx_manager_fixture(monkeypatch) -> MagicMock:
         "charm.get_cache_backend_url", MagicMock(return_value="http://10.0.0.1:8080")
     )
     return mock_nginx_manager
+
+
+@pytest.fixture(name="context")
+def context_fixture(mock_nginx_manager: MagicMock) -> testing.Context[ContentCacheCharm]:
+    """Scenario context for the content-cache charm, with nginx_manager mocked."""
+    del mock_nginx_manager
+    return testing.Context(ContentCacheCharm)

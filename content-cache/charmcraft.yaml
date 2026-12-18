@@ -60,6 +60,26 @@ parts:
       cp /root/parts/nginx-sha2-lua/src/sha2.lua /root/stage/
     prime:
       - sha2.lua
+  nginx-s3-gateway-njs:
+    plugin: dump
+    source: https://github.com/nginx/nginx-s3-gateway.git
+    # Updated manually rather than by Renovate: upstream targets newer nginx/njs releases
+    # than Ubuntu ships, so each update must be checked against Ubuntu's njs first.
+    source-commit: 44927287bd950c385bbd867a8940f53494f4801f # nginxS3GatewayCommit
+    override-build: |
+      mkdir -p /root/stage/njs
+      cp /root/parts/nginx-s3-gateway-njs/src/common/etc/nginx/include/awssig4.js /root/stage/njs/
+      cp /root/parts/nginx-s3-gateway-njs/src/common/etc/nginx/include/utils.js /root/stage/njs/
+    prime:
+      - njs/awssig4.js
+      - njs/utils.js
+  content-cache-njs:
+    plugin: dump
+    source: njs
+    organize:
+      s3_sign.js: njs/s3_sign.js
+    prime:
+      - njs/s3_sign.js
   charm:
     plugin: uv
     source: ..

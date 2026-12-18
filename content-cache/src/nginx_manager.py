@@ -8,7 +8,6 @@ import logging
 import os
 import pwd
 import shutil
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,6 +15,8 @@ import nginx
 import requests
 
 import ca_certs
+import nginx_s3
+import secret_files
 from errors import (
     CACertificateFileError,
     NginxConfigurationAggregateError,
@@ -31,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 NGINX_BIN = "/usr/sbin/nginx"
 NGINX_PACKAGE = "nginx"
+NGINX_APT_PACKAGES = ("nginx", "lua-resty-core", "libnginx-mod-http-js", "ca-certificates")
 NGINX_SERVICE = "nginx"
 NGINX_MAIN_CONF_PATH = Path("/etc/nginx/nginx.conf")
 NGINX_CERTIFICATES_PATH = Path("/etc/nginx/certs")
@@ -49,6 +51,8 @@ NGINX_CLIENT_IP_SALT_LUA_PATH = NGINX_SECRETS_PATH / f"{NGINX_CLIENT_IP_SALT_LUA
 NGINX_LUA_MODULES_PATH = Path("/usr/share/lua/5.1")
 NGINX_SHA2_LUA_SOURCE = "sha2.lua"
 NGINX_SHA2_LUA_PATH = NGINX_LUA_MODULES_PATH / NGINX_SHA2_LUA_SOURCE
+NGINX_NJS_PATH = Path("/usr/share/nginx/njs/content-cache")
+NGINX_S3_SIGNING_CONF_NAME = "s3_signing"
 
 NGINX_STATUS_URL_PATH = "/nginx_status"
 NGINX_BACKENDS_STATUS_URL_PATH = "/nginx_backends_status"
@@ -161,7 +165,7 @@ def initialize(instance_name: str) -> None:  # pragma: no cover
     logger.info("Installing and enabling nginx")
     # The install, systemctl enable, and systemctl start are idempotent.
     return_code, _, stderr = execute_command(
-        ["sudo", "apt", "install", "nginx", "lua-resty-core", "ca-certificates", "-yq"]
+        ["sudo", "apt", "install", *NGINX_APT_PACKAGES, "-yq"]
     )
     if return_code != 0:
         raise NginxSetupError(f"Failed to install nginx: {stderr}")
@@ -187,6 +191,13 @@ def initialize(instance_name: str) -> None:  # pragma: no cover
     )
     if return_code != 0:
         raise NginxSetupError(f"Failed to install nginx lua modules: {stderr}")
+
+    njs_files = [f"{nginx_s3.NJS_SOURCE_DIR}/{name}" for name in nginx_s3.NJS_FILES]
+    return_code, _, stderr = execute_command(
+        ["install", "-D", "-m", "0644", "-t", str(NGINX_NJS_PATH), *njs_files]
+    )
+    if return_code != 0:
+        raise NginxSetupError(f"Failed to install nginx njs files: {stderr}")
 
     logger.info("Clean up default configuration files")
     _reset_nginx_files(instance_name)
@@ -276,6 +287,8 @@ def update_and_load_config(
         # new salt a little early - never a drop back to logging plaintext addresses.
         _ensure_sha2_module_installed()
         _write_client_ip_hash_salt(client_ip_hash_salt)
+    # Site configurations include these files, so they must exist before the reload.
+    nginx_s3.sync_credentials(NGINX_SECRETS_PATH, configuration, NGINX_USER)
 
     tls = TLSConfig(frontend_cert_path=frontend_cert_path)
     errored_identifiers: list[str] = []
@@ -302,7 +315,9 @@ def update_and_load_config(
             raise
 
     try:
-        _create_http_config(healthcheck_workers_lua_code)
+        _create_http_config(
+            healthcheck_workers_lua_code, s3_enabled=bool(nginx_s3.s3_sites(configuration))
+        )
         _create_status_page_config()
     except NginxFileError:
         logger.info("Stop updating configuration file due to file write issues")
@@ -384,36 +399,14 @@ def _write_client_ip_hash_salt(salt: str) -> None:
     Raises:
         NginxFileError: File operation errors while writing the salt file.
     """
+    encoded_salt = base64.b64encode(salt.encode("utf-8")).decode("ascii")
     try:
-        user = pwd.getpwnam(NGINX_USER)
-        # Owned by root, only readable (not writable) by nginx group,
-        # so a compromised nginx worker cannot modify it. This relies on the charm
-        # process itself running as root (uid 0); if charmcraft.yaml is ever changed
-        # to run the charm as a non-root user, this chown will fail and needs revisiting.
-        NGINX_SECRETS_PATH.mkdir(mode=0o750, parents=True, exist_ok=True)
-        os.chown(NGINX_SECRETS_PATH, 0, user.pw_gid)
-        NGINX_SECRETS_PATH.chmod(0o750)
-        encoded_salt = base64.b64encode(salt.encode("utf-8")).decode("ascii")
-        # Write to a temp file (with final ownership/mode) in the same directory, then
-        # atomically rename it into place. This avoids a window where the module is missing
-        # or partially written, which could otherwise break a request served by a worker
-        # concurrently with this update.
-        fd, tmp_name = tempfile.mkstemp(
-            dir=NGINX_SECRETS_PATH,
-            prefix=f".{NGINX_CLIENT_IP_SALT_LUA_MODULE}-",
-            suffix=".tmp",
+        secret_files.write_secret_file(
+            NGINX_SECRETS_PATH,
+            NGINX_CLIENT_IP_SALT_LUA_PATH.name,
+            f'return "{encoded_salt}"\n',
+            NGINX_USER,
         )
-        tmp_path = Path(tmp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
-                tmp_file.write(f'return "{encoded_salt}"\n')
-            # Same root-execution assumption as the chown above.
-            os.chown(tmp_path, 0, user.pw_gid)
-            tmp_path.chmod(0o640)
-            tmp_path.replace(NGINX_CLIENT_IP_SALT_LUA_PATH)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
     except (PermissionError, OSError, IOError) as err:
         logger.exception("Failed to write client IP hash salt file")
         raise NginxFileError("Failed to write client IP hash salt file") from err
@@ -476,8 +469,13 @@ def _ensure_directory_exist_with_ownership(path: Path) -> None:
         raise NginxFileError(f"Failed to create and/or own directory {path}") from err
 
 
-def _create_http_config(healthcheck_workers_lua_code: str) -> None:
-    """Create nginx HTTP configuration files."""
+def _create_http_config(healthcheck_workers_lua_code: str, s3_enabled: bool = False) -> None:
+    """Create nginx HTTP configuration files.
+
+    Args:
+        healthcheck_workers_lua_code: The Lua code spawning the backend health checkers.
+        s3_enabled: Whether any site signs its backend requests, which needs njs.
+    """
     logger.info("Creating the cache log format configuration")
     # The following should not throw any nginx.ParseError as it is static.
     log_format_config = nginx.Conf(
@@ -494,11 +492,23 @@ def _create_http_config(healthcheck_workers_lua_code: str) -> None:
     )
     _store_http_config("cache_log_format", log_format_config)
 
-    _create_healthcheck_module_config(healthcheck_workers_lua_code)
+    if s3_enabled:
+        _store_http_config(
+            NGINX_S3_SIGNING_CONF_NAME, nginx.Conf(*nginx_s3.http_directives(NGINX_NJS_PATH))
+        )
+
+    _create_healthcheck_module_config(healthcheck_workers_lua_code, s3_enabled)
 
 
-def _create_healthcheck_module_config(healthcheck_workers_lua_code: str) -> None:
-    """Create the nginx configuration file to enable healthcheck module."""
+def _create_healthcheck_module_config(
+    healthcheck_workers_lua_code: str, s3_enabled: bool = False
+) -> None:
+    """Create the nginx configuration files loading the modules and the healthcheck.
+
+    Args:
+        healthcheck_workers_lua_code: The Lua code spawning the backend health checkers.
+        s3_enabled: Whether to also load the njs module used to sign S3 requests.
+    """
     logger.info("Creating the nginx configuration files for healthcheck")
 
     # From: https://github.com/openresty/lua-resty-upstream-healthcheck
@@ -507,6 +517,8 @@ def _create_healthcheck_module_config(healthcheck_workers_lua_code: str) -> None
         nginx.Key("load_module", "modules/ngx_http_lua_module.so"),
         nginx.Key("load_module", "modules/ngx_http_lua_upstream_module.so"),
     )
+    if s3_enabled:
+        load_module_config.add(nginx.Key("load_module", nginx_s3.NJS_MODULE))
 
     lua_variables = """local hc = require "healthcheck"
         local ok, err
@@ -675,8 +687,10 @@ def _create_virtualhost_config(  # pylint: disable=too-many-locals,too-many-argu
         upstream_config = nginx.Upstream(upstream, *upstream_keys)
         nginx_config.add(upstream_config)
 
-        location_keys = _get_location_config_keys(configuration, upstream)
+        location_keys = _get_location_config_keys(configuration, upstream, identifier)
         server_config.add(nginx.Location("/", *location_keys))
+        if configuration.s3 is not None:
+            server_config.add(*nginx_s3.server_locations())
 
         lua_healthcheck_workers += _get_upstream_healthchecks_worker(upstream, configuration)
 
@@ -764,35 +778,55 @@ def _get_upstream_healthchecks_worker(upstream: str, config: LocationConfig) -> 
 def _get_location_config_keys(
     config: LocationConfig,
     upstream: str,
-) -> tuple[nginx.Key, ...]:
+    site: str = "",
+) -> tuple["nginx.Key | nginx.LimitExcept", ...]:
     """Create the nginx keys for location configuration.
 
     Args:
         config: The location configurations.
         upstream: The upstream hostname for the backends.
+        site: The site identifier (its port), used to find the site's S3 credentials.
+            Required when S3 signing is enabled.
 
     Returns:
         The nginx.Key for the Location configuration.
     """
     scheme = config.backends[0].scheme
-    keys: list[nginx.Key] = [
-        nginx.Key("proxy_pass", f"{scheme}://{upstream}/"),
-        nginx.Key("proxy_cache_lock", "on"),
-        # nginx defaults both of these to 5s, which is too short for the large files
-        # (e.g. Ubuntu ISOs) this charm is designed to cache: once either bound is
-        # hit, nginx will still let concurrent requests thundering-herd the backend
-        # while the first fetch is still running. 300s gives large downloads a
-        # realistic chance to finish before the lock is abandoned.
-        nginx.Key("proxy_cache_lock_age", "300s"),
-        nginx.Key("proxy_cache_lock_timeout", "300s"),
-    ]
+    keys: list[nginx.Key | nginx.LimitExcept] = []
+    if config.s3 is not None:
+        keys.extend(
+            nginx_s3.signing_directives(
+                config.s3,
+                scheme,
+                upstream,
+                NGINX_SECRETS_PATH / nginx_s3.credentials_filename(site),
+                config.backend_hostname,
+            )
+        )
+    else:
+        keys.append(nginx.Key("proxy_pass", f"{scheme}://{upstream}/"))
+    keys.extend(
+        [
+            nginx.Key("proxy_cache_lock", "on"),
+            # nginx defaults both of these to 5s, which is too short for the large files
+            # (e.g. Ubuntu ISOs) this charm is designed to cache: once either bound is
+            # hit, nginx will still let concurrent requests thundering-herd the backend
+            # while the first fetch is still running. 300s gives large downloads a
+            # realistic chance to finish before the lock is abandoned.
+            nginx.Key("proxy_cache_lock_age", "300s"),
+            nginx.Key("proxy_cache_lock_timeout", "300s"),
+        ]
+    )
+
+    if config.backend_hostname and (scheme == "https" or config.s3 is not None):
+        # The Host header is part of the S3 signature, so it is always set in S3 mode.
+        keys.append(nginx.Key("proxy_set_header", f"Host {config.backend_hostname}"))
 
     if scheme == "https" and config.backend_hostname:
         # Use the combined CA bundle (system CAs + any operator-supplied certs
         # from receive-ca-cert) so both public and private backend CAs are trusted.
         keys.extend(
             [
-                nginx.Key("proxy_set_header", f"Host {config.backend_hostname}"),
                 nginx.Key("proxy_ssl_name", config.backend_hostname),
                 nginx.Key("proxy_ssl_server_name", "on"),
                 nginx.Key("proxy_ssl_verify", "on"),

@@ -12,6 +12,8 @@ Each revision is versioned by the date of the revision.
 
 ### Added
 
+- Added support for private S3 buckets as `content-cache` backends: when a `cache-config` relation
+  sets `s3_bucket`, backend requests are signed with AWS SigV4, so buckets no longer need public ACLs.
 - Added S3 credentials support to the `content-cache-config` library: charms using it can send a
   private bucket's credentials, encrypted with a key Content Cache shares through a Juju secret.
 
