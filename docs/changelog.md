@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Each revision is versioned by the date of the revision.
 
+## 2026-12-18
+
+### Added
+
+- Added S3 credentials support to the `content-cache-config` library: charms using it can send a
+  private bucket's credentials, encrypted with a key Content Cache shares through a Juju secret.
+
 ## 2026-11-11
 
 ### Added

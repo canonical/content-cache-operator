@@ -119,6 +119,38 @@ class ContentCacheCharm(CharmBase):
             self.cache_config.clear_cache_backend(relation_id)
 ```
 
+## Private S3 backends
+
+When the backends are a private S3 bucket, the requirer also sends the bucket and its
+credentials, so that content-cache signs its backend requests. The requirer usually consumes
+content-cache's offer from another model, and Juju does not let the consuming side of a
+cross-model relation share a secret with the offering side. So, for each relation:
+
+1. The provider shares a Fernet key through a Juju secret granted to the relation, whose ID it
+   publishes as `s3_encryption_secret` (`CacheConfigProvider.ensure_s3_encryption_secret`).
+2. The requirer reads the key (`CacheConfigRequirer.get_s3_encryption_key`) and publishes
+   `s3_bucket`, `s3_endpoint`, `s3_region` and the credentials encrypted with it
+   (`encrypt_s3_credentials`, published as `s3_credentials_encrypted`).
+3. The provider decrypts them (`CacheConfigProvider.get_s3_credentials`, with the relation's
+   data from `get_requirers_data`).
+
+The provider signs requests for the backends, so they must all be servers of `s3_endpoint`:
+its host must be `backend_hostname`, and every backend must use its scheme and port. Both
+sides reject data that does not match.
+
+```python
+key = self.cache_config.get_s3_encryption_key()
+self.cache_config.publish_cache_config(
+    ...,
+    s3_bucket=bucket,
+    s3_endpoint=endpoint,
+    s3_region=region,
+    s3_credentials_encrypted=(
+        encrypt_s3_credentials(key, bucket, access_key, secret_key) if key else None
+    ),
+)
+```
+
 ## Maintaining this library
 
 This module is the single source of truth; do not add vendored copies. The charms in this
@@ -133,8 +165,10 @@ import json
 import logging
 import re
 import typing
+import urllib.parse
 
 import ops
+from cryptography.fernet import Fernet, InvalidToken
 from ops.framework import Object
 from ops.model import RelationDataTypeError
 from pydantic import (
@@ -153,12 +187,17 @@ from validators import hostname as validators_hostname
 
 # Interface API/patch version. The distribution version lives in pyproject.toml.
 LIBAPI = 0
-LIBPATCH = 0
+LIBPATCH = 1
 
 logger = logging.getLogger(__name__)
 
 CACHE_CONFIG_RELATION_NAME = "cache-config"
 _CACHE_BACKEND_FIELD_NAME = "cache-backend"
+S3_BUCKET_FIELD_NAME = "s3_bucket"
+S3_ENDPOINT_FIELD_NAME = "s3_endpoint"
+S3_CREDENTIALS_ENCRYPTED_FIELD_NAME = "s3_credentials_encrypted"
+S3_ENCRYPTION_SECRET_FIELD_NAME = "s3_encryption_secret"  # nosec B105: a databag field name
+_S3_ENCRYPTION_KEY_SECRET_FIELD = "encryption-key"  # nosec B105: a secret field name
 
 _DEFAULT_CACHE_INACTIVE = "10m"
 _DEFAULT_CACHE_MAX_SIZE = ""
@@ -176,6 +215,11 @@ _NGINX_SIZE_PATTERN = re.compile(r"[0-9]+[kmgKMG]")
 # Python's \w is Unicode-aware.
 _PATH_PATTERN = re.compile(r"[/\w.\-~!$&'()*+,;=:@]+", re.IGNORECASE)
 _URL_ADAPTER: TypeAdapter[AnyHttpUrl] = TypeAdapter(AnyHttpUrl)
+# S3 bucket naming rules (path-style addressing), and the region characters content-cache
+# can embed in its signing configuration.
+_S3_BUCKET_PATTERN = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+_S3_REGION_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 class CacheConfigError(Exception):
@@ -197,6 +241,10 @@ class InvalidCacheBackendDataError(CacheConfigError):
 
 class InvalidCacheBackendsDataError(CacheConfigError):
     """Raised when the provider units' cache_backend data is invalid as a whole."""
+
+
+class CacheConfigS3CredentialsError(CacheConfigError):
+    """Raised when a requirer's S3 credentials cannot be decrypted or are inconsistent."""
 
 
 def _encode(value: typing.Any) -> str:
@@ -357,6 +405,145 @@ def _validate_proxy_cache_valid(value: str) -> str:
     return value
 
 
+def _validate_s3_bucket(value: str) -> str:
+    """Validate an S3 bucket name for path-style addressing.
+
+    Args:
+        value: The value to validate.
+
+    Raises:
+        ValueError: When the bucket name is invalid.
+
+    Returns:
+        The validated value.
+    """
+    if _S3_BUCKET_PATTERN.fullmatch(value) is None or ".." in value:
+        raise ValueError(
+            "Bucket name must be 3-63 characters of lowercase letters, digits, dots and "
+            f"hyphens, starting and ending with a letter or digit: {value!r}"
+        )
+    return value
+
+
+def _validate_s3_endpoint(value: str) -> str:
+    """Validate an S3 endpoint URL.
+
+    Args:
+        value: The value to validate.
+
+    Raises:
+        ValueError: When the value is not an http(s) URL made of a host and an optional
+            port only.
+
+    Returns:
+        The validated value.
+    """
+    url = urllib.parse.urlsplit(value)
+    try:
+        url.port  # noqa: B018 - raises ValueError on an invalid port
+    except ValueError as exc:
+        raise ValueError(f"Invalid S3 endpoint port: {value!r}") from exc
+    if (
+        url.scheme not in _DEFAULT_PORTS
+        or not url.hostname
+        or url.username is not None
+        or url.path not in ("", "/")
+        or url.query
+        or url.fragment
+    ):
+        raise ValueError(
+            f"S3 endpoint must be an http or https URL with a host and an optional port only: "
+            f"{value!r}"
+        )
+    return value
+
+
+def _url_port(url: urllib.parse.SplitResult) -> int:
+    """Return the explicit port of a URL, or the default port of its scheme.
+
+    Args:
+        url: The parsed URL.
+
+    Returns:
+        The port.
+    """
+    return url.port or _DEFAULT_PORTS[url.scheme]
+
+
+def _validate_s3_region(value: str) -> str:
+    """Validate an S3 region.
+
+    Args:
+        value: The value to validate.
+
+    Raises:
+        ValueError: When the region contains other characters than letters, digits, _ or -.
+
+    Returns:
+        The validated value.
+    """
+    if _S3_REGION_PATTERN.fullmatch(value) is None:
+        raise ValueError(f"Region must be letters, digits, '_' or '-' only: {value!r}")
+    return value
+
+
+def encrypt_s3_credentials(key: str, bucket: str, access_key: str, secret_key: str) -> str:
+    """Encrypt S3 credentials with the key shared by the provider.
+
+    The bucket is part of the encrypted payload, and the provider checks that it matches
+    ``s3_bucket``, so the payload cannot be reused for another bucket.
+
+    Args:
+        key: The Fernet key read with ``CacheConfigRequirer.get_s3_encryption_key``.
+        bucket: The S3 bucket the credentials are for.
+        access_key: The S3 access key.
+        secret_key: The S3 secret key.
+
+    Returns:
+        The encrypted credentials, to publish as ``s3_credentials_encrypted``.
+    """
+    plaintext = json.dumps({"bucket": bucket, "access-key": access_key, "secret-key": secret_key})
+    return Fernet(key.encode("ascii")).encrypt(plaintext.encode()).decode("ascii")
+
+
+def decrypt_s3_credentials(key: str, payload: str) -> tuple[str, str, str]:
+    """Decrypt credentials encrypted with ``encrypt_s3_credentials``.
+
+    Error messages never contain the key, the payload or the decrypted values.
+
+    Args:
+        key: The Fernet key.
+        payload: The encrypted credentials.
+
+    Raises:
+        CacheConfigS3CredentialsError: The payload cannot be decrypted with this key, or the
+            decrypted content is not the expected JSON object.
+
+    Returns:
+        The (bucket, access key, secret key) tuple.
+    """
+    try:
+        plaintext = Fernet(key.encode("ascii")).decrypt(payload.encode("ascii"))
+    except (InvalidToken, ValueError) as exc:
+        raise CacheConfigS3CredentialsError(
+            "Unable to decrypt S3 credentials: they were not encrypted with this key"
+        ) from exc
+    try:
+        content = json.loads(plaintext)
+    except ValueError:
+        raise CacheConfigS3CredentialsError(
+            "Decrypted S3 credentials are not valid JSON"
+        ) from None
+    if not isinstance(content, dict):
+        raise CacheConfigS3CredentialsError("Decrypted S3 credentials are not a JSON object")
+    fields = ("bucket", "access-key", "secret-key")
+    if missing := [field for field in fields if not isinstance(content.get(field), str)]:
+        raise CacheConfigS3CredentialsError(
+            f"Decrypted S3 credentials are missing string field(s): {missing}"
+        )
+    return typing.cast(tuple[str, str, str], tuple(content[field] for field in fields))
+
+
 def _default_cache_inactive(value: typing.Any) -> typing.Any:
     """Return the default for a blank cache-inactive value.
 
@@ -389,6 +576,14 @@ class CacheConfigRequirerAppData:
         backend_hostname: SNI hostname for backend TLS. Required for https backends.
         cache_inactive: Time after which an unaccessed cached item is evicted from disk.
         cache_max_size: Maximum total disk space used by the cache. Empty means no limit.
+        s3_bucket: Private S3 bucket the provider signs its backend requests for. Requires
+            backend_hostname, which is part of the signature, and s3_endpoint.
+        s3_endpoint: The S3 endpoint URL. Requests are signed for the backends, so its host
+            must be backend_hostname, and every backend must use its scheme and port.
+            Requires s3_bucket.
+        s3_region: Region used in the S3 signature. None means the provider's default.
+        s3_credentials_encrypted: The bucket's credentials, encrypted with
+            ``encrypt_s3_credentials``. Requires s3_bucket.
     """
 
     backends: typing.Annotated[list[_Backend], Field(min_length=1)]
@@ -407,6 +602,10 @@ class CacheConfigRequirerAppData:
     cache_max_size: typing.Annotated[str, AfterValidator(_validate_nginx_size)] = (
         _DEFAULT_CACHE_MAX_SIZE
     )
+    s3_bucket: typing.Annotated[str, AfterValidator(_validate_s3_bucket)] | None = None
+    s3_endpoint: typing.Annotated[str, AfterValidator(_validate_s3_endpoint)] | None = None
+    s3_region: typing.Annotated[str, AfterValidator(_validate_s3_region)] | None = None
+    s3_credentials_encrypted: str | None = None
 
     @field_validator("backend_hostname")
     @classmethod
@@ -418,10 +617,12 @@ class CacheConfigRequirerAppData:
 
     @model_validator(mode="after")
     def _validate_backends_and_hostname(self) -> "CacheConfigRequirerAppData":
-        """Validate that backends share one scheme and https backends have a hostname.
+        """Validate backend schemes, the backend hostname and the S3 fields.
 
         Raises:
-            ValueError: When schemes are mixed, or https backends have no hostname.
+            ValueError: When schemes are mixed, https backends or S3 signing have no
+                hostname, S3 fields are set without a bucket, or the S3 endpoint is missing
+                or does not match the backends.
 
         Returns:
             The validated model.
@@ -431,7 +632,46 @@ class CacheConfigRequirerAppData:
             raise ValueError(f"All backends must share the same scheme, found: {sorted(schemes)}")
         if schemes == {"https"} and not self.backend_hostname:
             raise ValueError("backend_hostname is required for https backends")
+        if (self.s3_credentials_encrypted or self.s3_endpoint) and not self.s3_bucket:
+            raise ValueError("s3_credentials_encrypted and s3_endpoint require s3_bucket")
+        if not self.backend_hostname and self.s3_bucket:
+            raise ValueError("backend_hostname is required when s3_bucket is set")
+        if not self.s3_endpoint and self.s3_bucket:
+            raise ValueError("s3_endpoint is required when s3_bucket is set")
+        if self.s3_endpoint and self.backend_hostname:
+            self._check_s3_endpoint_matches_backends(self.s3_endpoint, self.backend_hostname)
         return self
+
+    def _check_s3_endpoint_matches_backends(self, endpoint: str, backend_hostname: str) -> None:
+        """Check every backend is a server of the S3 endpoint the provider signs requests for.
+
+        The backends are the addresses of the S3 servers (for example several RadosGW
+        instances), and ``backend_hostname`` is the host they all serve, which is signed. So
+        the endpoint's host must be ``backend_hostname``, and every backend must use the
+        endpoint's scheme and port.
+
+        Args:
+            endpoint: The validated S3 endpoint.
+            backend_hostname: The backend hostname.
+
+        Raises:
+            ValueError: When the endpoint's host is not backend_hostname, or a backend uses
+                another scheme or port than the endpoint.
+        """
+        url = urllib.parse.urlsplit(endpoint)
+        if (url.hostname or "").lower() != backend_hostname.lower():
+            raise ValueError(
+                f"s3_endpoint host {url.hostname!r} does not match backend_hostname "
+                f"{backend_hostname!r}"
+            )
+        port = _url_port(url)
+        for backend in self.backends:
+            backend_url = urllib.parse.urlsplit(backend)
+            if backend_url.scheme != url.scheme or _url_port(backend_url) != port:
+                raise ValueError(
+                    f"backend {backend!r} does not match s3_endpoint {endpoint!r}: every "
+                    f"backend must use the endpoint's scheme ({url.scheme}) and port ({port})"
+                )
 
 
 @pydantic_dataclass(frozen=True)
@@ -609,6 +849,10 @@ class CacheConfigRequirer(Object):
         backend_hostname: str | None = None,
         cache_inactive: str = _DEFAULT_CACHE_INACTIVE,
         cache_max_size: str = _DEFAULT_CACHE_MAX_SIZE,
+        s3_bucket: str | None = None,
+        s3_endpoint: str | None = None,
+        s3_region: str | None = None,
+        s3_credentials_encrypted: str | None = None,
     ) -> None:
         """Publish the cache configuration to the provider.
 
@@ -626,10 +870,17 @@ class CacheConfigRequirer(Object):
             backend_hostname: SNI hostname for backend TLS verification.
             cache_inactive: Time after which an unaccessed cached item is evicted.
             cache_max_size: Maximum total disk space used by the cache.
+            s3_bucket: Private S3 bucket the provider signs its backend requests for.
+            s3_endpoint: The S3 endpoint URL, required with s3_bucket. Its host must be
+                backend_hostname, and every backend must use its scheme and port.
+            s3_region: Region used in the S3 signature.
+            s3_credentials_encrypted: The bucket's credentials, encrypted with
+                ``encrypt_s3_credentials``.
 
         Raises:
-            CacheConfigRelationDataError: When the data fails validation or cannot be
-                written to the databag.
+            CacheConfigRelationDataError: When the data fails validation, including an S3
+                endpoint that does not match the backends, or cannot be written to the
+                databag.
         """
         if not (relation := self.relation) or not self.charm.unit.is_leader():
             return
@@ -646,12 +897,35 @@ class CacheConfigRequirer(Object):
                 backend_hostname=backend_hostname,
                 cache_inactive=cache_inactive,
                 cache_max_size=cache_max_size,
+                s3_bucket=s3_bucket,
+                s3_endpoint=s3_endpoint,
+                s3_region=s3_region,
+                s3_credentials_encrypted=s3_credentials_encrypted,
             )
             relation.save(app_data, self.charm.app, encoder=_encode)
         except (ValidationError, RelationDataTypeError) as exc:
             raise CacheConfigRelationDataError(
                 f"Failed to publish cache-config requirer data: {exc}"
             ) from exc
+
+    def get_s3_encryption_key(self) -> str | None:
+        """Read the key the provider shared to encrypt S3 credentials.
+
+        Returns:
+            The Fernet key, or None when the provider has not shared it yet or it cannot be
+            read.
+        """
+        if not (relation := self.relation) or not relation.app:
+            return None
+        secret_id = relation.data[relation.app].get(S3_ENCRYPTION_SECRET_FIELD_NAME)
+        if not secret_id:
+            return None
+        try:
+            content = self.charm.model.get_secret(id=secret_id).get_content(refresh=True)
+        except (ops.SecretNotFoundError, ops.ModelError):
+            logger.exception("Unable to read the S3 encryption key shared by the provider")
+            return None
+        return content.get(_S3_ENCRYPTION_KEY_SECRET_FIELD)
 
     def fetch_provider_units_data(self) -> CacheConfigProviderUnitsData:
         """Fetch the cache backend URLs published by the provider units.
@@ -789,3 +1063,107 @@ class CacheConfigProvider(Object):
                 self.charm.unit,
                 encoder=_encode,
             )
+
+    @staticmethod
+    def _s3_secret_label(relation_id: int) -> str:
+        """Return the label of the secret holding a relation's S3 encryption key.
+
+        Args:
+            relation_id: The relation id.
+
+        Returns:
+            The secret label.
+        """
+        return f"s3-credentials-key-{relation_id}"
+
+    def ensure_s3_encryption_secret(self, relation: ops.Relation) -> None:
+        """Create the relation's S3 encryption key if needed, and share it with the requirer.
+
+        The key is stored in an application-owned secret, readable by every unit of the
+        provider and labelled with the relation id. When it is created, it is granted to the
+        relation and its id is published as ``s3_encryption_secret``: labels are local to
+        the charm, so the requirer needs the id to read it. This is the offering side sharing
+        a secret with the consuming side, which Juju supports across models. Does nothing on
+        non-leader units, since only the leader may write the application databag.
+
+        Args:
+            relation: The relation to share the key on.
+        """
+        if not self.charm.unit.is_leader():
+            return
+        label = self._s3_secret_label(relation.id)
+        try:
+            # The secret is created, granted and published in the same hook, so an existing
+            # secret has already been shared.
+            self.charm.model.get_secret(label=label)
+            return
+        except ops.SecretNotFoundError:
+            pass
+        secret = self.charm.app.add_secret(
+            {_S3_ENCRYPTION_KEY_SECRET_FIELD: Fernet.generate_key().decode("ascii")},
+            label=label,
+            description=(
+                f"Key to encrypt S3 credentials on {self.relation_name} relation {relation.id}"
+            ),
+        )
+        secret.grant(relation)
+        relation.data[self.charm.app][S3_ENCRYPTION_SECRET_FIELD_NAME] = (
+            secret.id or secret.get_info().id
+        )
+
+    def remove_s3_encryption_secret(self, relation_id: int) -> None:
+        """Delete the S3 encryption key of a removed relation. Does nothing on non-leaders.
+
+        Args:
+            relation_id: The id of the removed relation.
+        """
+        if not self.charm.unit.is_leader():
+            return
+        try:
+            secret = self.charm.model.get_secret(label=self._s3_secret_label(relation_id))
+            secret.remove_all_revisions()
+        except (ops.SecretNotFoundError, ops.ModelError):
+            logger.debug("No S3 encryption key to remove for relation %s", relation_id)
+
+    def get_s3_encryption_key(self, relation_id: int) -> str | None:
+        """Read a relation's S3 encryption key.
+
+        Args:
+            relation_id: The relation id.
+
+        Returns:
+            The Fernet key, or None when the leader has not created it yet.
+        """
+        try:
+            secret = self.charm.model.get_secret(label=self._s3_secret_label(relation_id))
+            content = secret.get_content(refresh=True)
+        except (ops.SecretNotFoundError, ops.ModelError):
+            return None
+        return content.get(_S3_ENCRYPTION_KEY_SECRET_FIELD)
+
+    def get_s3_credentials(
+        self, relation_id: int, data: CacheConfigRequirerAppData
+    ) -> tuple[str, str] | None:
+        """Decrypt the S3 credentials a requirer sent on a relation.
+
+        Args:
+            relation_id: The relation id.
+            data: The relation's validated requirer data, from ``get_requirers_data``.
+
+        Raises:
+            CacheConfigS3CredentialsError: When the credentials cannot be decrypted with the
+                relation's key, are malformed, or were encrypted for another bucket than
+                ``s3_bucket``.
+
+        Returns:
+            The (access key, secret key) tuple, or None when ``s3_bucket`` is not set, or the
+            credentials or the key are not available yet.
+        """
+        if not data.s3_bucket or not data.s3_credentials_encrypted:
+            return None
+        if (key := self.get_s3_encryption_key(relation_id)) is None:
+            return None
+        bucket, access_key, secret_key = decrypt_s3_credentials(key, data.s3_credentials_encrypted)
+        if bucket != data.s3_bucket:
+            raise CacheConfigS3CredentialsError("S3 credentials were encrypted for another bucket")
+        return access_key, secret_key
