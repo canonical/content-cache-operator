@@ -12,8 +12,8 @@ Each revision is versioned by the date of the revision.
 
 ### Added
 
-- Added S3 credentials support to the `content-cache-config` library: requirers can send a private
-  bucket's credentials, encrypted with a key the provider shares through a Juju secret.
+- Added S3 credentials support to the `content-cache-config` library: charms using it can send a
+  private bucket's credentials, encrypted with a key Content Cache shares through a Juju secret.
 
 ## 2026-11-11
 
