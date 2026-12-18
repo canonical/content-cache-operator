@@ -190,7 +190,7 @@ def test_requirer_data_accepts_s3_fields():
         pytest.param({"s3_endpoint": None}, "s3_endpoint is required", id="no endpoint"),
         pytest.param(
             {"s3_endpoint": "https://radosgw.example.com"},
-            "scheme 'https' does not match the backends' scheme 'http'",
+            r"backend 'http://10.0.0.1:80' does not match s3_endpoint .* scheme \(https\)",
             id="endpoint scheme",
         ),
         pytest.param(
@@ -200,8 +200,16 @@ def test_requirer_data_accepts_s3_fields():
         ),
         pytest.param(
             {"s3_endpoint": "http://radosgw.example.com:8080"},
-            r"port 8080 does not match any of the backends' ports \[80\]",
+            r"backend 'http://10.0.0.1:80' does not match s3_endpoint .* port \(8080\)",
             id="endpoint port",
+        ),
+        pytest.param(
+            {
+                "backends": ["http://10.0.0.1:80", "http://10.0.0.2:8080"],
+                "s3_endpoint": "http://radosgw.example.com",
+            },
+            r"backend 'http://10.0.0.2:8080' does not match s3_endpoint .* port \(80\)",
+            id="one backend on another port",
         ),
         pytest.param(
             {"s3_endpoint": "http://radosgw.example.com/bucket"},
@@ -247,16 +255,17 @@ def test_requirer_data_rejects_invalid_s3_fields(overrides: dict, message: str):
         pytest.param({"s3_endpoint": "http://RadosGW.example.com:80/"}, id="explicit port"),
         pytest.param(
             {
-                "backends": ["https://10.0.0.1:443", "https://10.0.0.2:8443"],
+                "backends": ["https://10.0.0.1:8443", "https://[2001:db8::2]:8443"],
                 "s3_endpoint": "https://radosgw.example.com:8443",
             },
-            id="one of several https ports",
+            id="several backends on the endpoint's port",
         ),
     ],
 )
 def test_requirer_data_accepts_s3_endpoint_matching_backends(overrides: dict):
     """
-    arrange: an S3 endpoint with the backends' scheme, backend_hostname and one of their ports.
+    arrange: an S3 endpoint whose host is backend_hostname, with every backend on its scheme
+        and port.
     act: validate the requirer data.
     assert: the data is accepted.
     """
@@ -493,9 +502,9 @@ def test_provider_decrypts_s3_credentials():
     )
 
     with ctx(ctx.on.update_status(), state) as manager:
-        relation = manager.charm.model.get_relation("cache-config")
-        assert relation is not None
-        assert manager.charm.cache_config.get_s3_credentials(relation) == ("AKID", "s3cr3t")
+        cache_config = manager.charm.cache_config
+        data = cache_config.get_requirers_data().requirers[1]
+        assert cache_config.get_s3_credentials(1, data) == ("AKID", "s3cr3t")
 
 
 @pytest.mark.parametrize(
@@ -521,9 +530,9 @@ def test_provider_s3_credentials_not_available(remote_app_data: dict, shared_key
     state, _ = _provider_state_with_credentials(remote_app_data, key)
 
     with ctx(ctx.on.update_status(), state) as manager:
-        relation = manager.charm.model.get_relation("cache-config")
-        assert relation is not None
-        assert manager.charm.cache_config.get_s3_credentials(relation) is None
+        cache_config = manager.charm.cache_config
+        data = cache_config.get_requirers_data().requirers[1]
+        assert cache_config.get_s3_credentials(1, data) is None
 
 
 @pytest.mark.parametrize(
@@ -548,10 +557,10 @@ def test_provider_rejects_invalid_s3_credentials(bucket: str, other_key: bool, m
     )
 
     with ctx(ctx.on.update_status(), state) as manager:
-        relation = manager.charm.model.get_relation("cache-config")
-        assert relation is not None
+        cache_config = manager.charm.cache_config
+        data = cache_config.get_requirers_data().requirers[1]
         with pytest.raises(CacheConfigS3CredentialsError, match=message):
-            manager.charm.cache_config.get_s3_credentials(relation)
+            cache_config.get_s3_credentials(1, data)
 
 
 def test_provider_loads_s3_fields():
