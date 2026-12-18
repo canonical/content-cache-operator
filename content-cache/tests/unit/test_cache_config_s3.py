@@ -30,6 +30,7 @@ REQUIRER_DATA = {
     "proxy_cache_valid": [],
     "backend_hostname": "radosgw.example.com",
     "s3_bucket": "example-cache-site",
+    "s3_endpoint": "http://radosgw.example.com",
     "s3_region": "default",
 }
 
@@ -52,7 +53,8 @@ REQUIRER_META = {
     "name": "backend",
     "requires": {"cache-config": {"interface": "content-cache-config", "limit": 1}},
 }
-S3_FIELDS = {"s3_bucket", "s3_region", "s3_credentials_encrypted"}
+S3_FIELDS = {"s3_bucket", "s3_endpoint", "s3_region", "s3_credentials_encrypted"}
+S3_ENDPOINT = {"s3_endpoint": "http://radosgw.example.com"}
 
 
 class _ProviderCharm(ops.CharmBase):
@@ -123,27 +125,39 @@ def test_s3_credentials_encryption_round_trip():
 
 
 @pytest.mark.parametrize(
-    "plaintext",
+    "plaintext, message",
     [
-        pytest.param(None, id="other key"),
-        pytest.param(b"[]", id="not an object"),
-        pytest.param(b'{"bucket": "assets", "access-key": "AKID"}', id="missing secret key"),
-        pytest.param(b"not json", id="not json"),
+        pytest.param(None, "not encrypted with this key", id="other key"),
+        pytest.param(b"not json", "not valid JSON", id="not json"),
+        pytest.param(b"[]", "not a JSON object", id="not an object"),
+        pytest.param(
+            b'{"bucket": "assets", "access-key": "AKID"}',
+            r"missing string field\(s\): \['secret-key'\]",
+            id="missing secret key",
+        ),
+        pytest.param(
+            b'{"bucket": "assets", "access-key": 1, "secret-key": "s3cr3t"}',
+            r"missing string field\(s\): \['access-key'\]",
+            id="non-string access key",
+        ),
     ],
 )
-def test_s3_credentials_decryption_failures(plaintext: bytes | None):
+def test_s3_credentials_decryption_failures(plaintext: bytes | None, message: str):
     """
     arrange: a payload encrypted with another key, or with malformed content.
     act: decrypt it.
-    assert: None is returned.
+    assert: CacheConfigS3CredentialsError explains why, without the secret key.
     """
     key = Fernet.generate_key().decode()
     if plaintext is None:
-        payload = encrypt_s3_credentials(Fernet.generate_key().decode(), "assets", "A", "S")
+        payload = encrypt_s3_credentials(Fernet.generate_key().decode(), "assets", "A", "s3cr3t")
     else:
         payload = Fernet(key.encode()).encrypt(plaintext).decode()
 
-    assert decrypt_s3_credentials(key, payload) is None
+    with pytest.raises(CacheConfigS3CredentialsError, match=message) as exc_info:
+        decrypt_s3_credentials(key, payload)
+
+    assert "s3cr3t" not in str(exc_info.value)
 
 
 def test_requirer_data_accepts_s3_fields():
@@ -155,6 +169,7 @@ def test_requirer_data_accepts_s3_fields():
     data = CacheConfigRequirerAppData(**REQUIRER_DATA, s3_credentials_encrypted="token")
 
     assert data.s3_bucket == "example-cache-site"
+    assert data.s3_endpoint == "http://radosgw.example.com"
     assert data.s3_region == "default"
     assert data.s3_credentials_encrypted == "token"
 
@@ -167,9 +182,51 @@ def test_requirer_data_accepts_s3_fields():
         pytest.param({"s3_region": "us east"}, "Region", id="invalid region"),
         pytest.param({"backend_hostname": None}, "backend_hostname is required", id="hostname"),
         pytest.param(
-            {"s3_bucket": None, "s3_credentials_encrypted": "token"},
-            "requires s3_bucket",
+            {"s3_bucket": None, "s3_credentials_encrypted": "token", "s3_endpoint": None},
+            "require s3_bucket",
             id="credentials without bucket",
+        ),
+        pytest.param({"s3_bucket": None}, "require s3_bucket", id="endpoint without bucket"),
+        pytest.param({"s3_endpoint": None}, "s3_endpoint is required", id="no endpoint"),
+        pytest.param(
+            {"s3_endpoint": "https://radosgw.example.com"},
+            "scheme 'https' does not match the backends' scheme 'http'",
+            id="endpoint scheme",
+        ),
+        pytest.param(
+            {"s3_endpoint": "http://other.example.com"},
+            "host 'other.example.com' does not match backend_hostname",
+            id="endpoint host",
+        ),
+        pytest.param(
+            {"s3_endpoint": "http://radosgw.example.com:8080"},
+            r"port 8080 does not match any of the backends' ports \[80\]",
+            id="endpoint port",
+        ),
+        pytest.param(
+            {"s3_endpoint": "http://radosgw.example.com/bucket"},
+            "host and an optional port only",
+            id="endpoint path",
+        ),
+        pytest.param(
+            {"s3_endpoint": "http://radosgw.example.com?x=1"},
+            "host and an optional port only",
+            id="endpoint query",
+        ),
+        pytest.param(
+            {"s3_endpoint": "http://user@radosgw.example.com"},
+            "host and an optional port only",
+            id="endpoint user info",
+        ),
+        pytest.param(
+            {"s3_endpoint": "ftp://radosgw.example.com"},
+            "host and an optional port only",
+            id="endpoint scheme not http",
+        ),
+        pytest.param(
+            {"s3_endpoint": "http://radosgw.example.com:notaport"},
+            "Invalid S3 endpoint port",
+            id="endpoint invalid port",
         ),
     ],
 )
@@ -181,6 +238,31 @@ def test_requirer_data_rejects_invalid_s3_fields(overrides: dict, message: str):
     """
     with pytest.raises(ValidationError, match=message):
         CacheConfigRequirerAppData(**{**REQUIRER_DATA, **overrides})
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({}, id="default http port"),
+        pytest.param({"s3_endpoint": "http://RadosGW.example.com:80/"}, id="explicit port"),
+        pytest.param(
+            {
+                "backends": ["https://10.0.0.1:443", "https://10.0.0.2:8443"],
+                "s3_endpoint": "https://radosgw.example.com:8443",
+            },
+            id="one of several https ports",
+        ),
+    ],
+)
+def test_requirer_data_accepts_s3_endpoint_matching_backends(overrides: dict):
+    """
+    arrange: an S3 endpoint with the backends' scheme, backend_hostname and one of their ports.
+    act: validate the requirer data.
+    assert: the data is accepted.
+    """
+    data = CacheConfigRequirerAppData(**{**REQUIRER_DATA, **overrides})
+
+    assert data.s3_endpoint == overrides.get("s3_endpoint", REQUIRER_DATA["s3_endpoint"])
 
 
 def test_requirer_publishes_s3_fields():
@@ -201,6 +283,7 @@ def test_requirer_publishes_s3_fields():
 
     databag = out.get_relation(relation.id).local_app_data
     assert databag["s3_bucket"] == "example-cache-site"
+    assert databag["s3_endpoint"] == "http://radosgw.example.com"
     assert databag["s3_region"] == "default"
     assert databag["s3_credentials_encrypted"] == "token"
 
@@ -215,7 +298,11 @@ def test_requirer_erases_s3_fields_when_unset():
     relation = testing.Relation(
         "cache-config",
         remote_app_name="content-cache",
-        local_app_data={"s3_bucket": "example-cache-site", "s3_credentials_encrypted": "token"},
+        local_app_data={
+            "s3_bucket": "example-cache-site",
+            "s3_endpoint": "http://radosgw.example.com",
+            "s3_credentials_encrypted": "token",
+        },
     )
     state = testing.State(leader=True, relations={relation})
     data = {key: value for key, value in REQUIRER_DATA.items() if not key.startswith("s3_")}
@@ -402,7 +489,7 @@ def test_provider_decrypts_s3_credentials():
     key = Fernet.generate_key().decode()
     payload = encrypt_s3_credentials(key, "assets", "AKID", "s3cr3t")
     state, _ = _provider_state_with_credentials(
-        {"s3_bucket": "assets", "s3_credentials_encrypted": payload}, key
+        {"s3_bucket": "assets", **S3_ENDPOINT, "s3_credentials_encrypted": payload}, key
     )
 
     with ctx(ctx.on.update_status(), state) as manager:
@@ -415,9 +502,11 @@ def test_provider_decrypts_s3_credentials():
     "remote_app_data, shared_key",
     [
         pytest.param({}, True, id="no S3"),
-        pytest.param({"s3_bucket": "assets"}, True, id="credentials not sent yet"),
+        pytest.param({"s3_bucket": "assets", **S3_ENDPOINT}, True, id="credentials not sent yet"),
         pytest.param(
-            {"s3_bucket": "assets", "s3_credentials_encrypted": "token"}, False, id="no key yet"
+            {"s3_bucket": "assets", **S3_ENDPOINT, "s3_credentials_encrypted": "token"},
+            False,
+            id="no key yet",
         ),
     ],
 )
@@ -441,7 +530,7 @@ def test_provider_s3_credentials_not_available(remote_app_data: dict, shared_key
     "bucket, other_key, message",
     [
         pytest.param("other-bucket", False, "another bucket", id="other bucket"),
-        pytest.param("assets", True, "another key", id="other key"),
+        pytest.param("assets", True, "not encrypted with this key", id="other key"),
     ],
 )
 def test_provider_rejects_invalid_s3_credentials(bucket: str, other_key: bool, message: str):
@@ -455,7 +544,7 @@ def test_provider_rejects_invalid_s3_credentials(bucket: str, other_key: bool, m
     encryption_key = Fernet.generate_key().decode() if other_key else key
     payload = encrypt_s3_credentials(encryption_key, bucket, "AKID", "s3cr3t")
     state, _ = _provider_state_with_credentials(
-        {"s3_bucket": "assets", "s3_credentials_encrypted": payload}, key
+        {"s3_bucket": "assets", **S3_ENDPOINT, "s3_credentials_encrypted": payload}, key
     )
 
     with ctx(ctx.on.update_status(), state) as manager:
@@ -473,7 +562,7 @@ def test_provider_loads_s3_fields():
     """
     ctx = _provider_context()
     state, relation = _provider_state_with_credentials(
-        {"s3_bucket": "example-cache-site", "s3_credentials_encrypted": "token"}
+        {"s3_bucket": "example-cache-site", **S3_ENDPOINT, "s3_credentials_encrypted": "token"}
     )
 
     with ctx(ctx.on.update_status(), state) as manager:
@@ -481,5 +570,6 @@ def test_provider_loads_s3_fields():
 
     requirer = data.requirers[relation.id]
     assert requirer.s3_bucket == "example-cache-site"
+    assert requirer.s3_endpoint == "http://radosgw.example.com"
     assert requirer.s3_region is None
     assert requirer.s3_credentials_encrypted == "token"
