@@ -6,18 +6,30 @@
 import ipaddress
 from unittest.mock import MagicMock
 
+import ops
+import pydantic
 import pytest
+from cryptography.fernet import Fernet
+from ops import testing
 
-from cache_config.v0.cache_config import CacheConfigRequirerAppData, CacheConfigRequirersData
+from cache_config.v0.cache_config import (
+    CacheConfigProvider,
+    CacheConfigRequirerAppData,
+    CacheConfigRequirersData,
+    encrypt_s3_credentials,
+)
 from errors import ConfigurationError, IntegrationDataError
 from state import (
+    DEFAULT_S3_REGION,
     LocationConfig,
+    S3Config,
     _to_location_config,
     get_cache_backend_url,
     get_client_ip_hash_salt,
     get_nginx_config,
     is_client_ip_hash_salt_secret,
 )
+from tests.unit.conftest import SAMPLE_INTEGRATION_DATA
 
 # Field-level validation is covered by test_cache_config_lib.py. The tests here cover this
 # charm's responsibilities: reshaping validated data and wiring get_nginx_config to the provider.
@@ -355,3 +367,207 @@ def test_is_client_ip_hash_salt_secret_false_when_configured_secret_inaccessible
     charm.model.get_secret.side_effect = ops.SecretNotFoundError()
 
     assert is_client_ip_hash_salt_secret(charm, "secret:missing") is False
+
+
+PROVIDER_META = {
+    "name": "content-cache",
+    "provides": {"cache-config": {"interface": "content-cache-config"}},
+}
+S3_DATA = {
+    **SAMPLE_INTEGRATION_DATA,
+    "backend_hostname": "radosgw.example.com",
+    "s3_bucket": "example-cache-site",
+    "s3_endpoint": "http://radosgw.example.com",
+}
+
+
+class _ProviderCharm(ops.CharmBase):
+    """Minimal charm using the cache-config provider."""
+
+    def __init__(self, framework: ops.Framework):
+        """Initialize the charm.
+
+        Args:
+            framework: The ops framework.
+        """
+        super().__init__(framework)
+        self.cache_config = CacheConfigProvider(self)
+
+
+def _nginx_config_for(relations: list[testing.Relation], secrets: set[testing.Secret]):
+    """Run get_nginx_config in a provider charm with the given relations and secrets.
+
+    Args:
+        relations: The cache-config relations.
+        secrets: The secrets in the model.
+
+    Returns:
+        The result of get_nginx_config.
+    """
+    ctx = testing.Context(_ProviderCharm, meta=PROVIDER_META)
+    state = testing.State(leader=True, relations=set(relations), secrets=secrets)
+    with ctx(ctx.on.update_status(), state) as manager:
+        return get_nginx_config(manager.charm.cache_config)
+
+
+def _s3_relation(
+    relation_id: int, key: str, *, bucket: str = "example-cache-site", **credentials: str
+) -> tuple[testing.Relation, testing.Secret]:
+    """Build an S3 relation whose requirer encrypted its credentials, and the key secret.
+
+    Args:
+        relation_id: The relation id.
+        key: The relation's Fernet key.
+        bucket: The bucket the credentials were encrypted for.
+        credentials: The access_key and secret_key to encrypt.
+
+    Returns:
+        The relation and the secret holding its key.
+    """
+    payload = encrypt_s3_credentials(
+        key,
+        bucket,
+        credentials.get("access_key", "AKID"),
+        credentials.get("secret_key", "s3cr3t"),
+    )
+    relation = testing.Relation(
+        "cache-config",
+        id=relation_id,
+        remote_app_name=f"requirer-{relation_id}",
+        remote_app_data={**S3_DATA, "s3_credentials_encrypted": payload},
+    )
+    secret = testing.Secret(
+        tracked_content={"encryption-key": key},
+        owner="app",
+        label=f"s3-credentials-key-{relation_id}",
+    )
+    return relation, secret
+
+
+def test_s3_config_defaults_region():
+    """
+    arrange: an S3 configuration without a region.
+    act: build it.
+    assert: the default region is used and the secret key is not in its representation.
+    """
+    s3 = S3Config(bucket="assets", access_key="AKID", secret_key="s3cr3t")  # type: ignore[arg-type]
+
+    assert s3.region == DEFAULT_S3_REGION
+    assert "s3cr3t" not in repr(s3)
+
+
+@pytest.mark.parametrize(
+    "access_key, secret_key",
+    [
+        pytest.param("AK/ID", "Zx9Qw7", id="slash in access key"),
+        pytest.param("AK ID", "Zx9Qw7", id="space in access key"),
+        pytest.param("AKID", "Zx9 Qw7", id="space in secret key"),
+        pytest.param("AKID", "Zx9Qw7\n", id="newline in secret key"),
+        pytest.param("AKID", "", id="empty secret key"),
+    ],
+)
+def test_s3_config_rejects_unusable_keys(access_key: str, secret_key: str):
+    """
+    arrange: keys with characters that cannot be used in the signature.
+    act: build the S3 configuration.
+    assert: validation fails.
+    """
+    with pytest.raises(pydantic.ValidationError):
+        S3Config(bucket="assets", access_key=access_key, secret_key=secret_key)  # type: ignore[arg-type]
+
+
+def test_get_nginx_config_with_s3_credentials():
+    """
+    arrange: a relation whose requirer sent credentials encrypted with the shared key.
+    act: get the nginx configuration.
+    assert: the site signs its requests with the decrypted credentials.
+    """
+    relation, secret = _s3_relation(1, Fernet.generate_key().decode())
+
+    result = _nginx_config_for([relation], {secret})
+
+    s3 = result.configs[relation.id].s3
+    assert s3 is not None
+    assert (s3.bucket, s3.region, s3.access_key) == ("example-cache-site", "us-east-1", "AKID")
+    assert s3.secret_key.get_secret_value() == "s3cr3t"
+    assert not result.pending_s3_relation_ids
+
+
+def test_get_nginx_config_without_s3_keeps_sites_anonymous():
+    """
+    arrange: a relation without S3 fields.
+    act: get the nginx configuration.
+    assert: the site is configured without S3 signing.
+    """
+    relation = testing.Relation("cache-config", id=1, remote_app_data=SAMPLE_INTEGRATION_DATA)
+
+    result = _nginx_config_for([relation], set())
+
+    assert result.configs[relation.id].s3 is None
+
+
+@pytest.mark.parametrize(
+    "send_credentials, share_key",
+    [
+        pytest.param(False, True, id="credentials not sent yet"),
+        pytest.param(True, False, id="key not readable yet"),
+    ],
+)
+def test_get_nginx_config_s3_pending(send_credentials: bool, share_key: bool):
+    """
+    arrange: a plain site, and an S3 site without credentials or key yet.
+    act: get the nginx configuration.
+    assert: the S3 site is left out and reported as pending, the plain site is kept.
+    """
+    s3_relation, secret = _s3_relation(1, Fernet.generate_key().decode())
+    if not send_credentials:
+        s3_relation = testing.Relation("cache-config", id=1, remote_app_data=S3_DATA)
+    plain_relation = testing.Relation(
+        "cache-config", id=2, remote_app_data=SAMPLE_INTEGRATION_DATA
+    )
+
+    result = _nginx_config_for([s3_relation, plain_relation], {secret} if share_key else set())
+
+    assert set(result.configs) == {plain_relation.id}
+    assert result.pending_s3_relation_ids == {s3_relation.id}
+    assert not result.invalid_relation_ids
+
+
+@pytest.mark.parametrize(
+    "bucket, credentials",
+    [
+        pytest.param("other-bucket", {}, id="credentials for another bucket"),
+        pytest.param("example-cache-site", {"access_key": "AK/ID"}, id="unusable access key"),
+    ],
+)
+def test_get_nginx_config_invalid_s3_credentials(bucket: str, credentials: dict):
+    """
+    arrange: an S3 site with unusable credentials, and a plain site.
+    act: get the nginx configuration.
+    assert: the S3 site is reported as invalid and skipped, the plain site is kept.
+    """
+    s3_relation, secret = _s3_relation(
+        1, Fernet.generate_key().decode(), bucket=bucket, **credentials
+    )
+    plain_relation = testing.Relation(
+        "cache-config", id=2, remote_app_data=SAMPLE_INTEGRATION_DATA
+    )
+
+    result = _nginx_config_for([s3_relation, plain_relation], {secret})
+
+    assert set(result.configs) == {plain_relation.id}
+    assert result.invalid_relation_ids == {s3_relation.id}
+
+
+def test_get_nginx_config_only_invalid_s3_credentials():
+    """
+    arrange: a single S3 site whose credential secret key cannot be used.
+    act: get the nginx configuration.
+    assert: IntegrationDataError is raised, and its message does not contain the key.
+    """
+    relation, secret = _s3_relation(1, Fernet.generate_key().decode(), secret_key="Zx9 Qw7")
+
+    with pytest.raises(IntegrationDataError) as exc_info:
+        _nginx_config_for([relation], {secret})
+
+    assert "Zx9" not in str(exc_info.value)

@@ -102,6 +102,56 @@ material. If HTTPS backends are configured but no `receive-ca-cert` relation is 
 charm enters `WaitingStatus` and nginx is not reconfigured. Traffic is paused until a CA
 certificate is supplied.
 
+### Backend authentication for S3 buckets
+
+A backend can be a private S3 bucket (for example, on Ceph RadosGW) instead of a public one.
+When the `cache-config` relation sets `s3_bucket`, nginx signs every request it sends to the
+backends with [AWS Signature Version 4](https://docs.aws.amazon.com/AmazonS3/latest/API/sig-v4-authenticating-requests.html),
+using the bucket's credentials. Clients never need credentials. Signing uses the `awssig4.js`
+module of [nginx-s3-gateway](https://github.com/nginx/nginx-s3-gateway), copied into the charm
+at a pinned commit and run by nginx's JavaScript module (njs, from Ubuntu's
+`libnginx-mod-http-js` package). The signature is only computed when nginx fetches an object
+from the backend, never for cache hits.
+
+The requirer usually runs in another model and consumes Content Cache's `cache-config` offer.
+Juju does not let an application on the consuming side of a cross-model relation share a Juju
+secret with the offering side, but sharing in the other direction is supported. So, as in
+Data Platform's `data-interfaces` library and Synapse's `matrix_auth` library, the credentials
+travel encrypted in relation data, never as plain text:
+
+- For each `cache-config` relation, the leader generates a
+  [Fernet](https://cryptography.io/en/latest/fernet/) key, stores it in an application-owned
+  Juju secret (readable by all Content Cache units), grants the secret to the relation and
+  publishes its ID as `s3_encryption_secret` in its application databag.
+- The requirer encrypts the access key and secret key with that key and publishes the result as
+  `s3_credentials_encrypted`. The payload includes the bucket name, which must match
+  `s3_bucket`, so it cannot be reused for another bucket.
+- When the requirer is on another controller, its units must be able to reach the secret backend
+  of Content Cache's model to read the key.
+- Each unit decrypts the credentials and writes them, base64-encoded, to the nginx include file
+  `/etc/nginx/secrets/s3_<port>.conf` (owned by `root`, mode `0600`). Only the nginx main process
+  reads it, when loading the configuration. The credentials never appear in the world-readable site
+  configuration or in logs.
+
+Until the encrypted credentials arrive, the site is not served at all, so it never falls back to
+anonymous backend requests. The unit reports `Waiting for S3 credentials`.
+
+To limit what the credentials can be used for, nginx only signs:
+
+- `GET` and `HEAD` requests (other methods are refused),
+- for a non-empty object name inside the configured bucket (Content Cache adds the bucket name
+  itself, after nginx has normalized the path),
+- without the client's query string (so a client cannot ask for an ACL, a policy or a listing).
+
+Backend error responses are replaced with nginx's own error pages, and RadosGW-specific
+response headers (`x-amz-request-id`, `x-amz-id-2`, `x-rgw-object-type`) are removed. Health
+checks stay unsigned, so the health-check path must answer without credentials (on RadosGW,
+`/` returns `200`). Signatures include the current time, so Content Cache units must keep
+their clocks synchronized with the backend (within about 15 minutes).
+
+Use credentials that can only read the site's bucket, for example a dedicated RadosGW user
+granted `s3:GetObject` and `s3:ListBucket` on that bucket through a bucket policy.
+
 ## Internal
 
 ### Process user

@@ -58,6 +58,7 @@ CERTIFICATE_INTEGRATION_NAME = "certificates"
 WAIT_FOR_TLS_CERT_MESSAGE = "Waiting for TLS certificate"
 WAIT_FOR_PORT_MESSAGE = "Waiting for port assignment"
 WAIT_FOR_NETWORK_ADDRESS_MESSAGE = "Waiting for network address"
+WAIT_FOR_S3_CREDENTIALS_MESSAGE = "Waiting for S3 credentials"
 
 NGINX_PORT_RANGE_START = 30000
 NGINX_PORT_RANGE_SIZE = 200
@@ -105,6 +106,10 @@ class ContentCacheCharm(ops.CharmBase):
         framework.observe(
             self.on[PEER_RELATION_NAME].relation_changed,
             self._on_peer_relation_changed,
+        )
+        framework.observe(
+            self.on[CACHE_CONFIG_INTEGRATION_NAME].relation_created,
+            self._on_cache_config_relation_created,
         )
         framework.observe(
             self.on[CACHE_CONFIG_INTEGRATION_NAME].relation_changed,
@@ -174,6 +179,14 @@ class ContentCacheCharm(ops.CharmBase):
         """Handle update status event."""
         self._load_nginx_config()
 
+    def _on_cache_config_relation_created(self, _: ops.RelationCreatedEvent) -> None:
+        """Handle config relation created event.
+
+        Reconciling shares the relation's S3 encryption key straight away, so a requirer
+        using a private S3 bucket can send its encrypted credentials without waiting.
+        """
+        self._load_nginx_config()
+
     def _on_cache_config_relation_changed(self, _: ops.RelationChangedEvent) -> None:
         """Handle config relation changed event."""
         self._load_nginx_config()
@@ -197,6 +210,7 @@ class ContentCacheCharm(ops.CharmBase):
         """Handle config relation broken event."""
         self._cache_config.clear_cache_backend(event.relation.id)
         self._release_port(event.relation.id)
+        self._cache_config.remove_s3_encryption_secret(event.relation.id)
         self._load_nginx_config(broken_relation_id=event.relation.id)
 
     def _on_peer_relation_changed(self, _: ops.RelationChangedEvent) -> None:
@@ -355,6 +369,11 @@ class ContentCacheCharm(ops.CharmBase):
             broken_relation_id: When called from cache-config relation-broken, the id of the
                 departing relation, so its port is pruned even though ops may still list it.
         """
+        # Shared before anything else (including the nginx checks below) so a requirer
+        # waiting for the key to encrypt its S3 credentials is never held up by an
+        # unrelated problem on this side.
+        self._share_s3_encryption_keys(broken_relation_id)
+
         # Juju can fire reconciliation-triggering events (e.g. config-changed,
         # secret-changed, peer relation-changed) before the start hook has installed
         # nginx. Skip reconciling in that case; _on_start calls this again once nginx
@@ -371,7 +390,7 @@ class ContentCacheCharm(ops.CharmBase):
         if blocked:
             return
 
-        nginx_config = self._get_config_and_update_status()
+        nginx_config = self._get_config_and_update_status(broken_relation_id)
         if nginx_config is None:
             self._clear_cache_backend()
             return
@@ -400,6 +419,8 @@ class ContentCacheCharm(ops.CharmBase):
         if isinstance(self.unit.status, ops.ActiveStatus):
             if awaiting_port:
                 self.unit.status = ops.WaitingStatus(WAIT_FOR_PORT_MESSAGE)
+            elif nginx_config.pending_s3_relation_ids - {broken_relation_id}:
+                self.unit.status = ops.WaitingStatus(WAIT_FOR_S3_CREDENTIALS_MESSAGE)
             else:
                 status_message = self._with_invalid_relations_status(
                     status_message, nginx_config.invalid_relation_ids
@@ -409,6 +430,16 @@ class ContentCacheCharm(ops.CharmBase):
             self._write_cache_backends(ported_config, cache_cert_path)
         else:
             self._clear_cache_backend()
+
+    def _share_s3_encryption_keys(self, broken_relation_id: int | None) -> None:
+        """Share the S3 encryption key on every cache-config relation (leader only).
+
+        Args:
+            broken_relation_id: Id of a departing relation to skip, if any.
+        """
+        for relation in self.model.relations[CACHE_CONFIG_INTEGRATION_NAME]:
+            if relation.id != broken_relation_id:
+                self._cache_config.ensure_s3_encryption_secret(relation)
 
     @staticmethod
     def _with_invalid_relations_status(status_message: str, invalid_ids: set[int]) -> str:
@@ -512,8 +543,14 @@ class ContentCacheCharm(ops.CharmBase):
         for rel in self.model.relations[CACHE_CONFIG_INTEGRATION_NAME]:
             self._cache_config.clear_cache_backend(rel.id)
 
-    def _get_config_and_update_status(self) -> NginxConfigResult | None:
+    def _get_config_and_update_status(
+        self, broken_relation_id: int | None = None
+    ) -> NginxConfigResult | None:
         """Attempt to get nginx config, updates charm status on failure.
+
+        Args:
+            broken_relation_id: Id of a departing relation, never reported as waiting for
+                S3 credentials.
 
         Returns:
             The valid nginx configuration and invalid relation ids if any were found.
@@ -525,7 +562,10 @@ class ContentCacheCharm(ops.CharmBase):
             self.unit.status = ops.BlockedStatus(INVALID_CACHE_CONFIG_MESSAGE)
             return None
         if not nginx_config.configs:
-            self.unit.status = ops.BlockedStatus(WAIT_FOR_CONFIG_MESSAGE)
+            if nginx_config.pending_s3_relation_ids - {broken_relation_id}:
+                self.unit.status = ops.WaitingStatus(WAIT_FOR_S3_CREDENTIALS_MESSAGE)
+            else:
+                self.unit.status = ops.BlockedStatus(WAIT_FOR_CONFIG_MESSAGE)
             return None
         self.unit.status = ops.MaintenanceStatus(RECEIVED_NGINX_CONFIG_MESSAGE)
         return nginx_config
